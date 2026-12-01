@@ -12,10 +12,13 @@ final class Status {
     static final String GAME_DATA = "game_data";
     static final String LAST_GAME = "last_game";
 
-    /** The game's data on the phone, and the app's: one row. */
+    /**
+     * The game's data on the phone, and the app's: one row. Of contract 2's columns it has files, the kinds of entries that
+     * the inbox takes (Inbox), for which the app has start_needs, room and the calls of the files, and inbox_bytes.
+     */
     static final List<String> GAME_DATA_COLUMNS = Collections.unmodifiableList(Arrays.asList(
         "scfa_archives", "scfa_fonts", "scfa_sound_banks", "scfa_movies", "game_versions", "newest_known", "job_running",
-        "job_step", "game_running", "version_code", "version_name", "engine_commit"));
+        "job_step", "game_running", "version_code", "version_name", "engine_commit", "files", "inbox_bytes"));
     /** The last game's start and end, from its report: one row, none before the first game. */
     static final List<String> LAST_GAME_COLUMNS = Collections.unmodifiableList(Arrays.asList(
         "started_at", "ended", "exit_code", "crashed", "end"));
@@ -41,17 +44,19 @@ final class Status {
     /**
      * game_data's row: the SCFA import's counts, the ready game versions ("3841,3845", "" for none), FAF's newest version as
      * the last check found it (null before one, -1 here), whether one of the app's jobs runs (1 or 0) and its step (null
-     * while none runs, or before its first), whether the game's process runs, and the app's version and commit.
+     * while none runs, or before its first), whether the game's process runs, the app's version and commit, the kinds of
+     * entries the inbox takes ("maps": Inbox.FILES), and the client's parts in the inbox, in bytes (Inbox.bytes).
      */
     static Object[] gameData(int archives, int fonts, int soundBanks, int movies, List<Integer> versions, int newest,
-            boolean jobRunning, String jobStep, boolean gameRunning, int versionCode, String versionName, String commit) {
+            boolean jobRunning, String jobStep, boolean gameRunning, int versionCode, String versionName, String commit,
+            long inboxBytes) {
         StringBuilder ready = new StringBuilder();
         for (int version : versions) {
             ready.append(ready.length() > 0 ? "," : "").append(version);
         }
         return new Object[] {archives, fonts, soundBanks, movies, ready.toString(), newest >= 0 ? newest : null,
             jobRunning ? 1 : 0, jobRunning && !jobStep.isEmpty() ? jobStep : null, gameRunning ? 1 : 0, versionCode,
-            versionName, commit};
+            versionName, commit, Inbox.FILES, inboxBytes};
     }
 
     /**

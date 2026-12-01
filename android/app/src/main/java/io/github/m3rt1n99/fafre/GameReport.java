@@ -148,6 +148,11 @@ final class GameReport {
         return new File(folder(storage), "home");
     }
 
+    /** The game's vault, which its init file names: maps/ and mods/, a launcher's start's and the FAF client's (Inbox). */
+    static File vault(Storage storage) {
+        return new File(folder(storage), "vault");
+    }
+
     static File log(Storage storage) {
         return new File(folder(storage), "engine.sclog");
     }

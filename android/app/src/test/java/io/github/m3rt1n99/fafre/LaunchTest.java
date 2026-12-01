@@ -26,6 +26,9 @@ import org.junit.function.ThrowingRunnable;
  */
 public class LaunchTest {
     private static final File KEY = new File("/data/user/0/io.github.m3rt1n99.fafre/no_backup/faf_rejoin_seat.key");
+    /** What MAP takes, as its failure's line says. */
+    private static final String MAP_RULE = "(1 to 64 of a-z, 0-9, _ . -, not . or ..; up to 128 for a generated map, "
+        + "neroxis_map_generator_...)";
 
     /** Every switch of the whitelist once, with a value as the FAF client gives it. */
     private static final String[] EVERY_SWITCH = {"/gpgnet", "127.0.0.1:7237", "/savereplay",
@@ -325,7 +328,7 @@ public class LaunchTest {
             () -> check(extras(Launch.EXTRA_MODS, "e7846e9b-23a4-4b95-ae3a-fb69b289a585")));
         assertFailure(GameStart.Code.ARGUMENTS, "MOD_FILES has the type String, not String[]",
             () -> check(extras(Launch.EXTRA_MODS, new String[] {"e7846e9b"}, Launch.EXTRA_MOD_FILES, "m28ai.v0247.zip")));
-        assertFailure(GameStart.Code.ARGUMENTS, "MAP is 7 (Integer), not FAF's map folder name (1 to 64 of a-z, 0-9, _ . -, not . or ..)",
+        assertFailure(GameStart.Code.ARGUMENTS, "MAP is 7 (Integer), not FAF's map folder name " + MAP_RULE,
             () -> check(extras(Launch.EXTRA_MAP, 7)));
     }
 
@@ -446,8 +449,28 @@ public class LaunchTest {
         assertNull(Launch.map(null));
         for (String bad : new String[] {".", "..", "...", "", "SCMP_007", "a/b", "../maps", "a b", "a\\b", "ä",
             "abcdefghijklmnopqrstuvwxyz0123456789_.-abcdefghijklmnopqrstuvwxyz"}) {
-            assertFailure(GameStart.Code.ARGUMENTS, "MAP is \"" + bad + "\", not FAF's map folder name (1 to 64 of a-z, 0-9, _ . -, "
-                + "not . or ..)", () -> Launch.map(bad));
+            assertFailure(GameStart.Code.ARGUMENTS, "MAP is \"" + bad + "\", not FAF's map folder name " + MAP_RULE,
+                () -> Launch.map(bad));
+        }
+    }
+
+    /** A generated map's name, whose seed and options FAF's map generator writes into it, may be up to 128 long. */
+    @Test
+    public void aGeneratedMapsNameMayBeUpTo128Long() throws GameStart.Failure {
+        String prefix = "neroxis_map_generator_";
+        String most = prefix + "1.12.3_" + "a".repeat(128 - prefix.length() - 7);
+        assertEquals(128, most.length());
+        for (String map : new String[] {most, prefix + "1.12.3_mzqw4ykjmfuwe_aiea", prefix, prefix + "0.-_."}) {
+            assertEquals(map, Launch.map(map));
+            assertTrue(Launch.mapFolder(map));
+        }
+        // 65 for any other name, 129 for a generated one, a generated name in another case or with another character.
+        String other = "a".repeat(65);
+        for (String bad : new String[] {other, most + "a", "NEROXIS_MAP_GENERATOR_" + "a".repeat(50),
+            prefix + "1.12.3_" + "a".repeat(50) + "/x", prefix + "a b", "x" + prefix + "a".repeat(50)}) {
+            assertFailure(GameStart.Code.ARGUMENTS, "MAP is \"" + bad + "\", not FAF's map folder name " + MAP_RULE,
+                () -> Launch.map(bad));
+            assertFalse(bad, Launch.mapFolder(bad));
         }
     }
 

@@ -17,11 +17,16 @@ import java.io.IOException;
  *   parity/game/&lt;v&gt;/       FAF's files for game version v (GameFiles): gamedata/*.nx2 (whole, as FAF
  *                          publishes them), bin/init_ci.lua, fa_path.lua
  *   parity/replays/        downloaded .fafreplay files
- *   parity/maps/, m28/     vault maps and M28AI versions
+ *   parity/maps/, m28/     the replay test's vault maps (Vault.map) and M28AI versions
  *   parity/runs/&lt;id&gt;/      one replay's run: replay.scfareplay, its vault, headless.out, engine.log
  *   parity/downloads/      partial downloads; newest-target, the version the Game card's last
  *                          download was for (NewestGameFilesJob); game-&lt;v&gt;.lock, held while
  *                          a download of version v runs (GameFiles.ensure)
+ *   parity/inbox/maps/&lt;m&gt;/ the FAF client's part of map m (Inbox): m.zip and its record, beside
+ *                          which its commit unpacks it
+ *   game/                  the game's (GameReport.folder): home/, vault/maps and vault/mods (the
+ *                          maps and mods a launcher's start fetches and the FAF client's commits
+ *                          bring), engine.sclog
  * </pre>
  */
 final class Storage {
@@ -58,6 +63,11 @@ final class Storage {
 
     File maps() {
         return mkdirs(new File(parity, "maps"));
+    }
+
+    /** The FAF client's inbox, on the volume of the game's folders, so that its files move into place by a rename. */
+    File inbox() {
+        return new File(parity, "inbox");
     }
 
     File m28() {

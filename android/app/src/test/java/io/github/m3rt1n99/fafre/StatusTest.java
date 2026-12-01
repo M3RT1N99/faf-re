@@ -29,7 +29,8 @@ public class StatusTest {
     @Test
     public void theTablesHaveTheContractsColumns() {
         assertEquals(Arrays.asList("scfa_archives", "scfa_fonts", "scfa_sound_banks", "scfa_movies", "game_versions", "newest_known",
-            "job_running", "job_step", "game_running", "version_code", "version_name", "engine_commit"), Status.columns("game_data"));
+            "job_running", "job_step", "game_running", "version_code", "version_name", "engine_commit", "files", "inbox_bytes"),
+            Status.columns("game_data"));
         assertEquals(Arrays.asList("started_at", "ended", "exit_code", "crashed", "end"), Status.columns("last_game"));
         assertNull(Status.columns("games"));
         assertNull(Status.columns(null));
@@ -43,16 +44,16 @@ public class StatusTest {
     }
 
     @Test
-    public void gameDataHasTheImportTheReadyVersionsTheJobAndTheApp() {
+    public void gameDataHasTheImportTheReadyVersionsTheJobTheAppAndTheInbox() {
         assertArrayEquals(new Object[] {7, 3, 12, 9, "3841,3845", 3846, 1, "Downloading FAF lua: 3 / 100 MB", 0, 5544, "0.14.0",
-            "2bf1611970"}, Status.gameData(7, 3, 12, 9, Arrays.asList(3841, 3845), 3846, true, "Downloading FAF lua: 3 / 100 MB",
-            false, 5544, "0.14.0", "2bf1611970"));
-        // Nothing yet: no versions, no check of FAF's newest, no job; a job before its first step; a game running.
-        assertArrayEquals(new Object[] {0, 0, 0, 0, "", null, 0, null, 1, 1, "0.14.0", "2bf1611970"},
-            Status.gameData(0, 0, 0, 0, Collections.emptyList(), -1, false, "", true, 1, "0.14.0", "2bf1611970"));
+            "2bf1611970", "maps", 123_456_789L}, Status.gameData(7, 3, 12, 9, Arrays.asList(3841, 3845), 3846, true,
+            "Downloading FAF lua: 3 / 100 MB", false, 5544, "0.14.0", "2bf1611970", 123_456_789L));
+        // Nothing yet: no versions, no check of FAF's newest, no job, no parts; a job before its first step; a game running.
+        assertArrayEquals(new Object[] {0, 0, 0, 0, "", null, 0, null, 1, 1, "0.14.0", "2bf1611970", "maps", 0L},
+            Status.gameData(0, 0, 0, 0, Collections.emptyList(), -1, false, "", true, 1, "0.14.0", "2bf1611970", 0));
         assertNull("a job's step only while it runs", Status.gameData(0, 0, 0, 0, Collections.singletonList(3845), 3845, false,
-            "Importing fonts", false, 1, "", "")[7]);
-        assertNull(Status.gameData(0, 0, 0, 0, Collections.singletonList(3845), 3845, true, "", false, 1, "", "")[7]);
+            "Importing fonts", false, 1, "", "", 0)[7]);
+        assertNull(Status.gameData(0, 0, 0, 0, Collections.singletonList(3845), 3845, true, "", false, 1, "", "", 0)[7]);
     }
 
     @Test

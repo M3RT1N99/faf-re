@@ -412,8 +412,7 @@ public final class GameActivity extends SDLActivity {
         String[] mods = Launch.mods(extra(Launch.EXTRA_MODS));
         String[] modFiles = Launch.modFiles(extra(Launch.EXTRA_MOD_FILES), mods);
         File game = storage.game(version);
-        File folder = Storage.mkdirs(GameReport.folder(storage));
-        File vault = Storage.mkdirs(new File(folder, "vault"));
+        File vault = Storage.mkdirs(GameReport.vault(storage));
         Storage.mkdirs(new File(vault, "maps"));
         Storage.mkdirs(new File(vault, "mods"));
         File init = GameFiles.gameInitFile(game);

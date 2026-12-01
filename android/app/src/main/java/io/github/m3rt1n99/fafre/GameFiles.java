@@ -290,12 +290,8 @@ final class GameFiles {
      * yet, less what a download that was cut off left to resume. -1 when the updater does not say a length.
      */
     static long toDownload(File dir, File downloads, int version, Http.Requests requests) throws IOException {
-        boolean current = packFormat(dir) == PACK_FORMAT;
         long total = 0;
-        for (String name : PACKAGES) {
-            if (current && new File(dir, "gamedata/" + name + ".nx2").isFile()) {
-                continue;
-            }
+        for (String name : unfetched(dir)) {
             String remote = name + "." + version + ".nx2";
             long length;
             try {
@@ -312,6 +308,22 @@ final class GameFiles {
             total += Math.max(0, length - new File(downloads, remote + ".part").length());
         }
         return total;
+    }
+
+    /**
+     * The packages of PACKAGES that a download into the version's folder {@code dir} still gets, as fetch skips those whole
+     * there: every one when the folder is not packed as now, which fetch starts over. Which of them the version publishes,
+     * FAF's updater says.
+     */
+    static List<String> unfetched(File dir) {
+        boolean current = packFormat(dir) == PACK_FORMAT;
+        List<String> names = new ArrayList<>();
+        for (String name : PACKAGES) {
+            if (!current || !new File(dir, "gamedata/" + name + ".nx2").isFile()) {
+                names.add(name);
+            }
+        }
+        return names;
     }
 
     /**

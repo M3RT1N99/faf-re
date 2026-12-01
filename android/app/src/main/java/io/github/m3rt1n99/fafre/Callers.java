@@ -15,10 +15,11 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * The apps that may start the game from outside (LaunchGameActivity) and read its status (StatusProvider): those signed by
- * a certificate on the allowlist, the one place that names them. Android's permission with knownSigner would say the same
- * from Android 12 on only, and the app runs from Android 8. The decision is pure, for the tests: the package manager's
- * answers come through {@link Signatures}.
+ * The apps that may start the game from outside (LaunchGameActivity), read its status and call its status provider
+ * (StatusProvider: a token, the logs, what a start needs, the room and the calls of the files they bring), and write the
+ * parts of those files that it granted them (InboxProvider): those signed by a certificate on the allowlist, the one place
+ * that names them. Android's permission with knownSigner would say the same from Android 12 on only, and the app runs from
+ * Android 8. The decision is pure, for the tests: the package manager's answers come through {@link Signatures}.
  */
 final class Callers {
     /**

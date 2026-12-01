@@ -55,10 +55,11 @@ the game data they imported. Everything lives in the app's external files folder
 |---|---|
 | `scfa/` | The user's own *Supreme Commander: Forged Alliance*: `gamedata/*.scd`, `fonts/`, `sounds/`, `movies/` (card 2's *Import SCFA folder…* or *Import SCFA ZIP…*, which copy what an earlier release's import has not, as the setup's folder and ZIP do, below), `maps/` if imported; `.zip-import/` while a ZIP's import runs |
 | `parity/game/<version>/` | FAF's game files for one game version, packed as `tools/parity-data` packs them for CI: `gamedata/*.nx2` whole, as FAF's updater publishes them (pack format 3), `bin/init_ci.lua`, `fa_path.lua` pointing at `scfa/` |
-| `parity/replays/`, `maps/`, `m28/` | Downloaded replays, vault maps and M28AI versions |
+| `parity/replays/`, `maps/`, `m28/` | Downloaded replays, the replay test's vault maps and M28AI versions |
 | `parity/runs/<id>/` | One replay's run: `replay.scfareplay`, its own vault, `headless.out`, `engine.log`, `speed.csv` |
 | `parity/results/` | The results zips |
-| `game/` | The game's: `home/` (its HOME: the preferences, the documents), `vault/`, `engine.sclog` |
+| `parity/inbox/` | The FAF client's files for a start (*The files*, below): `maps/<folder>/`, a map's part `<folder>.zip` and its record, beside which its commit unpacks it |
+| `game/` | The game's: `home/` (its HOME: the preferences, the documents), `vault/` (`maps/` and `mods/`, which a launcher's start fetches and the FAF client's commits bring), `engine.sclog` |
 
 - **Math check**: `faf_sim_math_tests golden.txt --known known_android-<arch>.txt` (the overlay only
   where `tests/sim_math` has one for the ABI: arm64's records the square root of a negative number,
@@ -407,9 +408,12 @@ apps and reads its status and logs. This app stays the game: the engine, the SCF
 **Contract 2.** The FAF client is to manage this app: start it for replays and for offline games against the AI, and
 get FAF's game files, maps and mods itself, which it hands over with no second copy (*The files*, below). Contract 2 is
 contract 1, the text without a mark, with what is marked (contract 2): written before its code, so that the client can
-be built against it, for 0.17.0. This build keeps contract 1. `game_data`'s `contract` says which one an app keeps, and
-an app without that column keeps 1. Contract 2's parts may come one at a time: an app whose `game_data` has `files` has
-`start_needs`, `room` and the calls of *The files* for the kinds it names, before it keeps all of contract 2
+be built against it, for 0.17.0. This build keeps contract 1, with `game_data`'s `files` = `maps`: it has `start_needs`,
+`room` and the calls of *The files* for maps (`files_begin`, the write, `files_commit` and `files_drop`; an entry of
+`mods/` or `game/`, and `files_drop`'s `version` and `ready_too`, give `ARGUMENTS`, and `files_finish` answers null, as
+an unknown call does), and `MAP`'s 128 characters for a generated map. `game_data`'s `contract` says which one an app
+keeps, and an app without that column keeps 1. Contract 2's parts may come one at a time: an app whose `game_data` has
+`files` has `start_needs`, `room` and the calls of *The files* for the kinds it names, before it keeps all of contract 2
 (*The status*, below). Where `engine` differs from contract 1, a marked paragraph says so.
 
 **The flavors (contract 2).** One app in two flavors, of one application id and one key, and both flavors of a build
@@ -663,12 +667,13 @@ caller of an app of contract 1 without `game_data`'s `files`, which has neither 
 
 **The files (contract 2).** The client gets FAF's game files, maps and mods, and writes each straight into this app's
 inbox (`parity/inbox/`, on the volume of the game's folders, so that a file moves into place by a rename), through a
-write grant for that file on a provider of this app's that is not exported (`io.github.m3rt1n99.fafre.inbox`): the
-client's process writes through the descriptor, and there is no second copy. Calls of the status provider begin, check
-and finish what lands there, made as `start_needs` is: off the main thread, as a commit reads its file whole, and for
-allowed callers only. The long calls, `files_begin`, `files_commit`, `files_finish` and `game_logs` (*The logs*, below),
-the client makes through `getContentResolver().acquireUnstableContentProviderClient("io.github.m3rt1n99.fafre.status")`
-and its `call(<method>, null, <extras>)`, not `ContentResolver.call()`, whose stable reference ends the client with this
+write grant for that file on a provider of this app's that is not exported (`io.github.m3rt1n99.fafre.inbox`), which
+opens a part for an allowed app alone: the client's process writes through the descriptor, and there is no second
+copy. Calls of the status provider begin, check and finish what lands there, made as `start_needs` is: off the main
+thread, as a commit reads its file whole, and for allowed callers only. The long calls, `files_begin`, `files_commit`,
+`files_finish` and `game_logs` (*The logs*, below), the client makes through
+`getContentResolver().acquireUnstableContentProviderClient("io.github.m3rt1n99.fafre.status")` and its
+`call(<method>, null, <extras>)`, not `ContentResolver.call()`, whose stable reference ends the client with this
 app's process, should that end during the call. A failure answers as a start's result does: `failure`, its code, and
 `message`, with `NO_ROOM` also `bytes_to_free`. Nothing is locked while the client downloads, as nothing else writes the
 inbox; a version's lock is held for the moves alone. Only in `cards` can the app drop a version's inbox itself, when the
@@ -690,16 +695,17 @@ Groups and names are compared in any case, by the client and by the app.
   each entry the length its server said, -1 for none) and `md5s` (String[]: for each entry FAF's MD5, 32 hex digits,
   upper or lower case, which the app compares in any case, required for a `game/` entry, `""` for a map's or a mod's
   without one; a `game/` entry without it gives `ARGUMENTS`); a version's entries are of `version` alone. The app skips
-  what the phone has whole; keeps each entry's record, its size and MD5, beside its part for the entry's commit, also
-  after either app's process ended (a later begin's replaces it, and starts the part over, at offset 0, when an MD5 or
-  size that both name differs, or the part is longer than its size); claims the room for what is left with 100 MB to
-  spare, before any grant (each size less its part's length; for the sizes that no server said, 750 MB in all for a
-  version's `game/` entries, more than a version has needed so far, and for each map or mod 512 MiB, 536,870,912 bytes,
-  the client's cap on its download); and grants the caller to write each part (`grantUriPermission`,
-  `FLAG_GRANT_WRITE_URI_PERMISSION`). A package is whole by the MD5 that its version's manifest keeps for it, with no
-  hashing: one that the manifest does not list, or lists with another MD5, is not whole and is sent again. The manifest
-  keeps each package's MD5 from contract 2 on, as its commit records it, so that a version whose packages `cards`' own
-  download got, from FAF's updater, which has no MD5s, has them sent again once, unless it is ready. The answer: `uris`
+  what the phone has whole, and drops what the inbox had of it; keeps each entry's record, its size and MD5, beside its
+  part for the entry's commit, also after either app's process ended (a later begin's replaces it, and starts the part
+  over, at offset 0, when an MD5 or size that both name differs, or the part is longer than its size); claims the room
+  for what is left with 100 MB to spare, before any grant (each size less its part's length; for the sizes that no
+  server said, 750 MB in all for a version's `game/` entries, more than a version has needed so far, and for each map or
+  mod 512 MiB, 536,870,912 bytes, the client's cap on its download); and grants the caller to write each part
+  (`grantUriPermission`, `FLAG_GRANT_WRITE_URI_PERMISSION`). A begin that answers `ARGUMENTS` or `NO_ROOM` changes
+  nothing. A package is whole by the MD5 that its version's manifest keeps for it, with no hashing: one that the
+  manifest does not list, or lists with another MD5, is not whole and is sent again. The manifest keeps each package's
+  MD5 from contract 2 on, as its commit records it, so that a version whose packages `cards`' own download got, from
+  FAF's updater, which has no MD5s, has them sent again once, unless it is ready. The answer: `uris`
   (Parcelable[] of `Uri`) and `offsets` (long[]), for each entry its part's URI and length, where the write goes on, or
   null and -1 for an entry that `skipped` (String[]: whole on the phone already) or `unwanted` (String[]: a
   `game/<version>/<name>` of neither form above, whatever its extension, as the game does not mount it) names; `ready`
@@ -721,21 +727,24 @@ Groups and names are compared in any case, by the client and by the app.
   goes on from; `CORRUPT` for a longer one); its MD5, where one was given (`CORRUPT`); a package, and a map's or a mod's
   zip, must open as a zip (`CORRUPT`), which finds a cut-off file or an error page, and without an MD5 that is all: a
   changed byte within passes, as in this app's own downloads; the init file is UTF-8, with the one place where this app
-  sets the vault (`INIT_FILE`); a map's zip holds its folder's scenario (`NO_MAP`), a mod's zip a mod of that uid
-  (`NO_MOD`), and either one unpacked fits in the room (`NO_ROOM`). A part that `CORRUPT` turns down is deleted, while
-  its record and URI stay: the client writes it again from 0 (`"wt"`) and commits again; the app sets no limit, and the
-  client tries once more, then reports the failure. One that `INIT_FILE`, `NO_MAP` or `NO_MOD` turns down is deleted
-  with its record: its URI fails to open until a new `files_begin`. After `SHORT`, `NO_ROOM` or `BUSY` the part stays
-  for the next commit. Then the move: a package into its version's `gamedata`, under the version's lock (`BUSY` after
-  2 s), into a folder of an older packing emptied first, and its MD5 into the version's manifest; the init file stays in
-  the inbox for `files_finish`; a map's or mod's zip unpacks beside its part, and its folder joins the vault whole. The
-  answer: no `failure`, and `already_ready` (boolean) true when the entry was ready before the commit, as when another
-  download got there first: the entry's version is ready, or its map or mod on the phone, and the entry's inbox is gone.
-  Or `failure`: `SHORT`, `CORRUPT`, `INIT_FILE`, `NO_MAP`, `NO_MOD`, `NO_ROOM`, `BUSY`, `NO_BEGIN`, `ARGUMENTS`,
-  `STORAGE`. A commit is safe to repeat, as after an answer that was lost: before any check, an entry already in its
-  place (one of a ready version, a package whole in its version's `gamedata`, the init file checked in the inbox, a map
-  or mod in the vault) answers no `failure`, and one that has no record and is not in its place `NO_BEGIN`: the client
-  begins again, which starts that part at offset 0.
+  sets the vault (`INIT_FILE`); every entry of a map's zip lies inside `<folder>/`, in any case, with no absolute path,
+  no `..`, no `\` and no link (`CORRUPT`: a Zip Slip is a corrupt file), and its folder holds its scenario (`NO_MAP`), a
+  mod's zip a mod of that uid (`NO_MOD`), and either one unpacked fits in the room (`NO_ROOM`). A part that `CORRUPT`
+  turns down is deleted, while its record and URI stay: the client writes it again from 0 (`"wt"`) and commits again;
+  the app sets no limit, and the client tries once more, then reports the failure. One that `INIT_FILE`, `NO_MAP` or
+  `NO_MOD` turns down is deleted with its record: its URI fails to open until a new `files_begin`. After `SHORT`,
+  `NO_ROOM` or `BUSY` the part stays for the next commit. Then the move: a package into its version's `gamedata`, under
+  the version's lock (`BUSY` after 2 s), into a folder of an older packing emptied first, and its MD5 into the version's
+  manifest; the init file stays in the inbox for `files_finish`; a map's or mod's zip unpacks beside its part, and its
+  folder joins the vault whole. The answer: no `failure`, and `already_ready` (boolean) true when the entry was ready
+  before the commit, as when another download got there first: the entry's version is ready, or its map or mod on the
+  phone, and the entry's inbox is gone. Or `failure`: `SHORT`, `CORRUPT`, `INIT_FILE`, `NO_MAP`, `NO_MOD`, `NO_ROOM`,
+  `BUSY`, `NO_BEGIN`, `ARGUMENTS`, `STORAGE`. A commit is safe to repeat, as after an answer that was lost: before any
+  check, an entry already in its place (one of a ready version, a package whole in its version's `gamedata`, the init
+  file checked in the inbox, a map in the vault or the SCFA import, as `map_ready` counts it, a mod in the vault)
+  answers no `failure`, and one that has no record and is not in its place `NO_BEGIN`: the client begins again, which
+  starts that part at offset 0. One entry's begins, commits and drops run one at a time: a second commit of it waits
+  for the first, and finds it in its place.
 - **`files_finish`**, with `version` (int) and the optional `not_published` (String[], none when absent: the entries of
   `version_missing` of which the client's source has none for the version), under the version's lock: `lua`, `units` and
   the init file must be there, and every other package whole or not published, else `INCOMPLETE`, with `missing`

@@ -52,8 +52,14 @@ final class Launch {
     static final String REJOIN_CONSOLE = "net_PeerFeatures=1;net_RejoinAccept=1";
 
     private static final Pattern REJOIN_PEERS = Pattern.compile("\\d{1,10}=\\d{1,3}(?:,\\d{1,10}=\\d{1,3}){0,15}");
-    /** FAF's map folder names, but . and .., which would name the vault's folders themselves. */
-    private static final Pattern MAP = Pattern.compile("(?!\\.+$)[a-z0-9_.-]{1,64}");
+    /** The most characters of a generated map's folder name, whose seed and options make it longer than another map's. */
+    static final int GENERATED_MAP_MOST = 128;
+    /** FAF's map folder names, but . and .., which would name the vault's folders themselves; a generated map's longer. */
+    private static final Pattern MAP = Pattern.compile("(?!\\.+$)(?:[a-z0-9_.-]{1,64}|" + Vault.GENERATED_MAP + "[a-z0-9_.-]{0,"
+        + (GENERATED_MAP_MOST - Vault.GENERATED_MAP.length()) + "})");
+    /** What MAP's rule takes, in the words of its failures. */
+    static final String MAP_TAKES = "1 to 64 of a-z, 0-9, _ . -, not . or ..; up to " + GENERATED_MAP_MOST + " for a generated map, "
+        + Vault.GENERATED_MAP + "...";
     /**
      * A mod's uid, as its author wrote it in mod_info.lua: a UUID mostly, but not always hex (M28AI's are
      * "fnewm028-v247-..."). It names files here, so no folder and no leading dot.
@@ -158,16 +164,10 @@ final class Launch {
                 throw GameStart.Failure.arguments("the start has the extra " + name + ", which the contract has not");
             }
         }
-        Object version = extras.get(GameStart.EXTRA_GAME_VERSION);
-        if (version != null && !(version instanceof Integer)) {
-            throw GameStart.Failure.arguments("GAME_VERSION has the type " + version.getClass().getSimpleName() + ", not int");
-        }
-        Object featured = extras.get(EXTRA_FEATURED_MOD);
-        if (featured != null && !(featured instanceof String)) {
-            throw GameStart.Failure.arguments("FEATURED_MOD has the type " + featured.getClass().getSimpleName() + ", not String");
-        }
+        Integer version = version(extras.get(GameStart.EXTRA_GAME_VERSION));
+        String featured = featuredMod(extras.get(EXTRA_FEATURED_MOD));
         if (featured != null && !FAF.equals(featured)) {
-            throw GameStart.Failure.noGameFiles("no game files of the featured mod " + quoted((String) featured)
+            throw GameStart.Failure.noGameFiles("no game files of the featured mod " + quoted(featured)
                 + ": the game has FAF's own (faf) only");
         }
         List<String> arguments = new ArrayList<>(switches(extras.get(GameStart.EXTRA_LAUNCHER_ARGUMENTS)));
@@ -199,7 +199,23 @@ final class Launch {
         if (peers != null && (replay || liveReplay)) {
             throw GameStart.Failure.arguments("a start that takes a seat back (REJOIN_PEERS) plays no replay");
         }
-        return new Launch((Integer) version, arguments, map, mods, modFiles, replay);
+        return new Launch(version, arguments, map, mods, modFiles, replay);
+    }
+
+    /** GAME_VERSION: the version the start asks for, or null without one (GameStart.version checks it further). */
+    static Integer version(Object extra) throws GameStart.Failure {
+        if (extra != null && !(extra instanceof Integer)) {
+            throw GameStart.Failure.arguments("GAME_VERSION has the type " + extra.getClass().getSimpleName() + ", not int");
+        }
+        return (Integer) extra;
+    }
+
+    /** FEATURED_MOD: the featured mod whose game files the start asks for, or null without one, for faf. */
+    static String featuredMod(Object extra) throws GameStart.Failure {
+        if (extra != null && !(extra instanceof String)) {
+            throw GameStart.Failure.arguments("FEATURED_MOD has the type " + extra.getClass().getSimpleName() + ", not String");
+        }
+        return (String) extra;
     }
 
     /**
@@ -295,11 +311,15 @@ final class Launch {
         if (extra == null) {
             return null;
         }
-        if (!(extra instanceof String) || !MAP.matcher((String) extra).matches()) {
-            throw GameStart.Failure.arguments("MAP is " + described(extra) + ", not FAF's map folder name (1 to 64 of a-z, "
-                + "0-9, _ . -, not . or ..)");
+        if (!(extra instanceof String) || !mapFolder((String) extra)) {
+            throw GameStart.Failure.arguments("MAP is " + described(extra) + ", not FAF's map folder name (" + MAP_TAKES + ")");
         }
         return (String) extra;
+    }
+
+    /** Whether {@code name} is a map folder's by MAP's rule, as the FAF client's map entries name them too (Inbox). */
+    static boolean mapFolder(String name) {
+        return MAP.matcher(name).matches();
     }
 
     /** MODS: the mods' uids, each once; none without the extra. */
@@ -346,7 +366,7 @@ final class Launch {
     }
 
     /** A value for a failure's line: a string in quotes, a number or a boolean with its type, else its type. */
-    private static String described(Object value) {
+    static String described(Object value) {
         if (value == null) {
             return "null";
         }

@@ -6,10 +6,14 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -17,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
 import java.util.zip.ZipOutputStream;
 
 import org.junit.After;
@@ -305,5 +310,65 @@ public class VaultTest {
         assertNull(Vault.modUid(info));
         GameFiles.write(info, "uid=\"a1b2c3d4\"");
         assertEquals("a1b2c3d4", Vault.modUid(info));
+    }
+
+    /**
+     * A client's map zip's link is found in ZIP64's central directory too, which ZipOutputStream writes from 65,535 entries
+     * on: java.util.zip shows no entry's mode, so the check reads the directory itself.
+     */
+    @Test
+    public void aLinkIsFoundInAZip64sCentralDirectoryToo() throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            zip.putNextEntry(new ZipEntry("many/many_scenario.lua"));
+            zip.write("version = 3".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+            for (int i = 1; i < 0xFFFF; ++i) {
+                zip.putNextEntry(new ZipEntry("many/" + i));
+                zip.closeEntry();
+            }
+        }
+        File plain = write("many.zip", bytes.toByteArray());
+        File link = write("link.zip", asLink(bytes.toByteArray(), "many/65534"));
+
+        assertEquals("its bytes unpacked", 11, Vault.checkMapZip(plain, "many"));
+        ZipException found = assertThrows(ZipException.class, () -> Vault.checkMapZip(link, "many"));
+        assertEquals("its entry many/65534 is a link (Zip Slip)", found.getMessage());
+    }
+
+    private File write(String name, byte[] bytes) throws IOException {
+        File file = new File(folder.getRoot(), name);
+        Files.write(file.toPath(), bytes);
+        return file;
+    }
+
+    /** A zip of these entries, each name followed by its text, a name with a / at its end a folder's. */
+    static byte[] zip(String... nameText) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            for (int i = 0; i < nameText.length; i += 2) {
+                zip.putNextEntry(new ZipEntry(nameText[i]));
+                zip.write(nameText[i + 1].getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+        return bytes.toByteArray();
+    }
+
+    /** {@code zip} with its entry {@code name} a Unix symbolic link in its central directory, as Info-ZIP stores one. */
+    static byte[] asLink(byte[] zip, String name) {
+        byte[] bytes = zip.clone();
+        byte[] wanted = name.getBytes(StandardCharsets.UTF_8);
+        ByteBuffer header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        for (int at = 0; at + 46 + wanted.length <= bytes.length; ++at) {
+            if (header.getInt(at) == 0x02014b50 && (header.getShort(at + 28) & 0xFFFF) == wanted.length
+                && Arrays.equals(Arrays.copyOfRange(bytes, at + 46, at + 46 + wanted.length), wanted)) {
+                // Made by Unix, and the mode lrwxrwxrwx in the external attributes' high half.
+                bytes[at + 5] = 3;
+                header.putInt(at + 38, 0120777 << 16);
+                return bytes;
+            }
+        }
+        throw new AssertionError("no central header of " + name);
     }
 }

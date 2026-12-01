@@ -94,18 +94,31 @@ public final class LaunchGameActivity extends Activity {
     }
 
     /** A start's extras by name, each as the client gave it; ARGUMENTS when they cannot be read, such as a class of its own. */
-    @SuppressWarnings("deprecation")
     static Map<String, Object> extras(Intent intent) throws GameStart.Failure {
+        Bundle bundle;
+        try {
+            bundle = intent.getExtras();
+        } catch (RuntimeException e) {
+            throw GameStart.Failure.arguments("the start's extras cannot be read: " + e);
+        }
+        return extras(bundle, "the start's extras");
+    }
+
+    /**
+     * {@code bundle}'s extras by name, a start's or a call's of the status provider ({@code what}), each as the client gave
+     * it, none for null; ARGUMENTS when they cannot be read, such as a class of its own.
+     */
+    @SuppressWarnings("deprecation")
+    static Map<String, Object> extras(Bundle bundle, String what) throws GameStart.Failure {
         Map<String, Object> extras = new HashMap<>();
         try {
-            Bundle bundle = intent.getExtras();
             if (bundle != null) {
                 for (String name : bundle.keySet()) {
                     extras.put(name, bundle.get(name));
                 }
             }
         } catch (RuntimeException e) {
-            throw GameStart.Failure.arguments("the start's extras cannot be read: " + e);
+            throw GameStart.Failure.arguments(what + " cannot be read: " + e);
         }
         return extras;
     }

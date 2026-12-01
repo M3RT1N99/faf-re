@@ -10,6 +10,18 @@ final class Cancellation {
         }
     }
 
+    /** What a long step checks for its stop: the user's Cancel ({@link #check}), or {@link #NONE}. */
+    interface Check {
+        void check() throws Cancelled;
+    }
+
+    /**
+     * No stop, for a step that the user's Cancel is not for: the status provider's calls, which run in the main process beside
+     * the test app's jobs, whose Cancel stays set after the job until the next one begins.
+     */
+    static final Check NONE = () -> {
+    };
+
     private static volatile boolean sRequested;
     /**
      * A stop that is no Cancel, after which the step's caller goes on: a start's download whose network became metered
