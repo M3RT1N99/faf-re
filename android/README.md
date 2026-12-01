@@ -463,7 +463,7 @@ with the same result.
 | `REJOIN_OFFER` | boolean | The game offers its return after a crash: this side adds `/rejoinoffer /rejoinkeyfile <noBackupFilesDir>/faf_rejoin_seat.key /con net_PeerFeatures=1;net_RejoinAccept=1` |
 | `REJOIN_PEERS` | String `^\d{1,10}=\d{1,3}(,\d{1,10}=\d{1,3}){0,15}$` | With `REJOIN_SOURCE` the start takes the seat back: this side adds `/rejoin <peers> <source> 0`. Needs `REJOIN_OFFER` on the same start, and the other of the two |
 | `REJOIN_SOURCE` | int, 0 to 255 | The `RejoinOffer`'s first field |
-| `MAP` | String `^[a-z0-9_.-]{1,64}$`, not `.` or `..`; up to 128 of those characters when it begins with `neroxis_map_generator_`, in any case (contract 2) | FAF's map folder name: unless the SCFA import or the game's vault has it, it comes from `content.faforever.com/maps/<MAP>.zip` into `game/vault/maps` before the program starts. A generated map, whose folder name begins with `neroxis_map_generator_`, is made by FAF's map generator on the computer that plays it, and the vault has none: unless the game's vault has it, the start ends with `NO_MAP` before any request, as generated maps cannot be played on the phone yet |
+| `MAP` | String `^[a-z0-9_.-]{1,64}$`, not `.` or `..`; up to 128 of those characters when it begins with `neroxis_map_generator_` (contract 2) | FAF's map folder name: unless the SCFA import or the game's vault has it, it comes from `content.faforever.com/maps/<MAP>.zip` into `game/vault/maps` before the program starts. A generated map, whose folder name begins with `neroxis_map_generator_`, is made by FAF's map generator on the computer that plays it, and the vault has none: unless the game's vault has it, the start ends with `NO_MAP` before any request, as generated maps cannot be played on the phone yet |
 | `MODS` | String[] of uids, `^[0-9A-Za-z_.-]{8,64}$`, not first a `.`, each once | The mods the game needs in `game/vault/mods`: a folder there whose `mod_info.lua` has the uid, in any case, or else its file |
 | `MOD_FILES` | String[], one for each of `MODS` in its order | That mod version's file in `content.faforever.com/mods/`, the last segment of FAF's `downloadUrl`: `<name>.zip`, no folder. It must hold the uid; it takes the place of a folder of its name |
 | the intent's data (REPLAY) | `content://` URI, with `FLAG_GRANT_READ_URI_PERMISSION` on the start | A replay in SCFA's format, copied into the app's files before the program, which plays it (`/replay <copy>`): not its cache, which Android empties when the storage runs low, as a download of the game files can make it; `GAME_VERSION` names its version, `MAP` its map where the phone may not have it. Android lets a start with the grant through only when its app may read the URI itself, and the game reads nothing for a start without it, with access of its own |
@@ -691,8 +691,8 @@ Groups and names are compared in any case, by the client and by the app.
   upper or lower case, which the app compares in any case, required for a `game/` entry, `""` for a map's or a mod's
   without one; a `game/` entry without it gives `ARGUMENTS`); a version's entries are of `version` alone. The app skips
   what the phone has whole; keeps each entry's record, its size and MD5, beside its part for the entry's commit, also
-  after either app's process ended (a later begin's replaces it, and starts the part over, at offset 0, when its MD5 or
-  size differs from the kept one or the part is longer than its size); claims the room for what is left with 100 MB to
+  after either app's process ended (a later begin's replaces it, and starts the part over, at offset 0, when an MD5 or
+  size that both name differs, or the part is longer than its size); claims the room for what is left with 100 MB to
   spare, before any grant (each size less its part's length; for the sizes that no server said, 750 MB in all for a
   version's `game/` entries, more than a version has needed so far, and for each map or mod 512 MiB, 536,870,912 bytes,
   the client's cap on its download); and grants the caller to write each part (`grantUriPermission`,
@@ -802,7 +802,7 @@ that a new or renamed one cannot pass unseen. No column has a player's name or a
 `check_device`, a call as `start_needs` is, with the optional boolean `force` to check again although the check fits:
 the answer has `running` (boolean), true while a check runs, whether this call started it or an earlier one, and false
 when the check fits; or, while the game runs, `busy` (String) with `game` in place of `running`, and no check starts; or
-`failure` `STORAGE`, with `message`, when a check cannot start for any other reason. One check runs at a time, for 30 s
+`failure` `NOT_STARTED`, with `message`, when no check can start for another reason. One check runs at a time, for 30 s
 at most: the app ends a probe that has not ended its report by then, with `DRIVER_HUNG`. The client polls `device_check`
 every 2 s or so while its `running` is 1, as it does `game_data` while `job_running` is 1. This app's own screens start
 a check too when they come to the front and none fits.
