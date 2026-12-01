@@ -408,7 +408,9 @@ apps and reads its status and logs. This app stays the game: the engine, the SCF
 get FAF's game files, maps and mods itself, which it hands over with no second copy (*The files*, below). Contract 2 is
 contract 1, the text without a mark, with what is marked (contract 2): written before its code, so that the client can
 be built against it, for 0.17.0. This build keeps contract 1. `game_data`'s `contract` says which one an app keeps, and
-an app without that column keeps 1. Where `engine` differs from contract 1, a marked paragraph says so.
+an app without that column keeps 1. Contract 2's parts may come one at a time: an app whose `game_data` has `files` has
+`start_needs`, `room` and the calls of *The files* for the kinds it names, before it keeps all of contract 2
+(*The status*, below). Where `engine` differs from contract 1, a marked paragraph says so.
 
 **The flavors (contract 2).** One app in two flavors, of one application id and one key, and both flavors of a build
 have its version code: either installs over the other, and over 0.16.0, and keeps the game data.
@@ -429,12 +431,15 @@ have its version code: either installs over the other, and over 0.16.0, and keep
   what the phone lacks.
 
 **Who may.** Apps of one signer, whose certificate's SHA-256 is on the allowlist, in one place (`Callers.ALLOWED`): this
-PC's debug key, which also signs this app; the client's release certificate comes there once it has one. Android 9 and
-later answer with `PackageManager.hasSigningCertificate(package, sha256, CERT_INPUT_SHA256)`, which also knows a rotated
-key's past and gives an app of more than one signer none of theirs (a key's rotation is a single signer's); earlier ones
-with `GET_SIGNATURES`, by the same rule. A permission with `knownSigner` would say the same from Android 12 on only. The
+PC's debug key, which also signs this app's test builds; FAF's client release certificate comes there from FAF's client
+project, once that signs Android releases. Android 9 and later answer with
+`PackageManager.hasSigningCertificate(package, sha256, CERT_INPUT_SHA256)`, which also knows a rotated key's past and
+gives an app of more than one signer none of theirs (a key's rotation is a single signer's); earlier ones with
+`GET_SIGNATURES`, by the same rule. A permission with `knownSigner` would say the same from Android 12 on only. The
 client declares `<queries><package android:name="io.github.m3rt1n99.fafre" /></queries>`, without which Android 11 and
-later hide the status provider from it.
+later hide the status provider from it. The client in turn pins this app's signer by its certificate's SHA-256 (contract
+2): `d6fc846e55052b8ac69985e5b0692a7a5756f9410533f2d0f3dbf6bfc7d3fe4a` for the test builds; the official builds'
+certificate is decided by whoever signs them, and each release's notes publish it.
 
 **The start.** Right before it, the client asks the status provider for a token:
 `getContentResolver().call(Uri.parse("content://io.github.m3rt1n99.fafre.status"), "play_token", null, null)`, whose
@@ -458,7 +463,7 @@ with the same result.
 | `REJOIN_OFFER` | boolean | The game offers its return after a crash: this side adds `/rejoinoffer /rejoinkeyfile <noBackupFilesDir>/faf_rejoin_seat.key /con net_PeerFeatures=1;net_RejoinAccept=1` |
 | `REJOIN_PEERS` | String `^\d{1,10}=\d{1,3}(,\d{1,10}=\d{1,3}){0,15}$` | With `REJOIN_SOURCE` the start takes the seat back: this side adds `/rejoin <peers> <source> 0`. Needs `REJOIN_OFFER` on the same start, and the other of the two |
 | `REJOIN_SOURCE` | int, 0 to 255 | The `RejoinOffer`'s first field |
-| `MAP` | String `^[a-z0-9_.-]{1,64}$`, not `.` or `..` | FAF's map folder name: unless the SCFA import or the game's vault has it, it comes from `content.faforever.com/maps/<MAP>.zip` into `game/vault/maps` before the program starts. A generated map, whose folder name begins with `neroxis_map_generator_`, is made by FAF's map generator on the computer that plays it, and the vault has none: unless the game's vault has it, the start ends with `NO_MAP` before any request, as generated maps cannot be played on the phone yet |
+| `MAP` | String `^[a-z0-9_.-]{1,64}$`, not `.` or `..`; up to 128 of those characters when it begins with `neroxis_map_generator_`, in any case (contract 2) | FAF's map folder name: unless the SCFA import or the game's vault has it, it comes from `content.faforever.com/maps/<MAP>.zip` into `game/vault/maps` before the program starts. A generated map, whose folder name begins with `neroxis_map_generator_`, is made by FAF's map generator on the computer that plays it, and the vault has none: unless the game's vault has it, the start ends with `NO_MAP` before any request, as generated maps cannot be played on the phone yet |
 | `MODS` | String[] of uids, `^[0-9A-Za-z_.-]{8,64}$`, not first a `.`, each once | The mods the game needs in `game/vault/mods`: a folder there whose `mod_info.lua` has the uid, in any case, or else its file |
 | `MOD_FILES` | String[], one for each of `MODS` in its order | That mod version's file in `content.faforever.com/mods/`, the last segment of FAF's `downloadUrl`: `<name>.zip`, no folder. It must hold the uid; it takes the place of a folder of its name |
 | the intent's data (REPLAY) | `content://` URI, with `FLAG_GRANT_READ_URI_PERMISSION` on the start | A replay in SCFA's format, copied into the app's files before the program, which plays it (`/replay <copy>`): not its cache, which Android empties when the storage runs low, as a download of the game files can make it; `GAME_VERSION` names its version, `MAP` its map where the phone may not have it. Android lets a start with the grant through only when its app may read the URI itself, and the game reads nothing for a start without it, with access of its own |
@@ -492,9 +497,10 @@ which has no service for it: on the emulator's Android 16 it stood still in the 
 from where it stood about 40 s after the game came back to the front.
 
 The whitelist of `LAUNCHER_ARGUMENTS`: each switch spelled so, once, followed by its value. Anything else gives
-`ARGUMENTS`: any other switch, among them `/init`, `/log`, `/prefs`, `/fullscreen`, `/nomovie`, `/notelemetry`,
-`/nobugreport`, `/con`, `/rejoinoffer`, `/rejoinkeyfile` and `/rejoin`, a switch in another case (the engine would find
-it), a value where a switch goes, a file's path, a host off the loopback, a switch twice, and a missing or bad value.
+`ARGUMENTS`, in both flavors (contract 2): any other switch, among them `/hostgame`, `/joingame`, `/init`, `/log`,
+`/prefs`, `/fullscreen`, `/nomovie`, `/notelemetry`, `/nobugreport`, `/con`, `/rejoinoffer`, `/rejoinkeyfile` and
+`/rejoin`, a switch in another case (the engine would find it), a value where a switch goes, a file's path, a host off
+the loopback, a switch twice, and a missing or bad value.
 
 | Switch | Value |
 |---|---|
@@ -513,12 +519,14 @@ A start plays one replay, `REPLAY` or `/replay`, and a rejoin none (`ARGUMENTS`)
 own (`/init`, `/log`, `/notelemetry`, the HUD's two, `/nomovie` for an import without movies), this side's after the
 launcher's, and `/fullscreen <the picture's size>` last.
 
-**`engine`'s start (contract 2).** `cards` takes the start above. `engine` takes replays and offline games alone, and
-fetches nothing:
+**`engine`'s start (contract 2).** `cards` takes the start above, but from a caller signed with FAF's client release
+certificate only the starts that `engine` takes: no online start, and so none of `/gpgnet`, `/hostgame` and `/joingame`;
+the test client's key keeps the whole start. `engine` takes replays and offline games alone, and fetches nothing:
 
 - `LAUNCHER_ARGUMENTS` holds `/replay` with its value, a live replay through the client on the loopback, or nothing.
   Every other switch of the whitelist gives `ARGUMENTS`, with a message that names `engine`'s scope, and so do
-  `REJOIN_OFFER`, `REJOIN_PEERS` and `REJOIN_SOURCE`.
+  `REJOIN_OFFER`, `REJOIN_PEERS` and `REJOIN_SOURCE`. Whether the FAF client offers live replays on the phone is its
+  maintainer's call; either way, `start_kinds` says whether an app takes them (`live_replay`).
 - A replay's file comes as `REPLAY`'s data, as above. An offline start has neither a replay nor a switch: the game opens
   FAF's menu, where the player sets up a skirmish against the AI.
 - `GAME_VERSION`, `FEATURED_MOD`, `MAP`, `MODS` and `MOD_FILES` are taken as above, and only checked: a version whose
@@ -599,9 +607,11 @@ name or a path.
 | `job_running`, `job_step` | 1 or 0, and the step's text or null: the app's job (an import, a download, the tests) |
 | `game_running` | 1 or 0: the game's process runs (`ProcessExit.running(":game")`) |
 | `version_code`, `version_name`, `engine_commit` | The app's version and the commit it was built from |
-| `contract` | int, 2 (contract 2): the contract the app keeps; an app without the column keeps 1 |
-| `start_kinds` | text (contract 2): the starts PLAY takes, of `replay` (`REPLAY` or `/replay`), `offline` (neither a replay nor a switch) and `online` (a lobby's, `/gpgnet`): `replay,offline` in `engine`, `replay,offline,online` in `cards` |
+| `contract` | int, 2 (contract 2): the contract the app keeps; an app without the column keeps 1, and a later contract keeps every name of the earlier ones, so that the client checks for 2 or more |
+| `start_kinds` | text (contract 2): the starts PLAY takes, of `replay` (`REPLAY`'s file), `live_replay` (`/replay gpgnet://127.0.0.1:...`), `offline` (neither a replay nor a switch) and `online` (a lobby's, `/gpgnet`): `replay,live_replay,offline` in `engine` and, for a caller signed with FAF's client release certificate, in `cards`; `replay,live_replay,offline,online` in `cards` for the test client's key |
 | `fetches` | int (contract 2): 1 when a start fetches what the phone lacks, 0 when it refuses the start then (`NO_GAME_FILES`, `NO_MAP`, `NO_MOD`): 0 in `engine`, 1 in `cards` |
+| `files` | text (contract 2): the kinds of entries `files_begin` takes (*The files*, below), of `maps`, `mods` and `game`, comma-separated, `""` or no column for none. An app whose `game_data` has the column has `start_needs`, `room` and the calls of *The files* for the kinds it names, even before it keeps all of contract 2; contract 2's builds name all three, `maps,mods,game` |
+| `inbox_bytes` | long (contract 2): the client's map and mod parts in the inbox, in bytes; a version's are in `/versions` (below) |
 
 In `engine` (contract 2) `newest_known` stays null, as it looks for no FAF version of its own, and `job_running` and
 `job_step` are the SCFA import's alone.
@@ -614,10 +624,10 @@ In `engine` (contract 2) `newest_known` stays null, as it looks for no FAF versi
 | `crashed` | 1 when the game crashed or stopped on a fatal error |
 | `end` | How it ended, in the app's words alone (`the program returned 0 after 61.2 s`, `CRASHED: native crash, status 11`, `the start failed: NO_MAP`), null until it has: the report's END line without the engine's log, a fatal error's message, Android's description or a failed start's message |
 
-`/game_versions` (contract 2), by the same rules: a row for each version with a folder on the phone or parts in the
+`/versions` (contract 2), by the same rules: a row for each version with a folder on the phone or parts in the
 inbox, the lowest first.
 
-| `game_versions` (contract 2) | |
+| `versions` (contract 2) | |
 |---|---|
 | `version` | int |
 | `ready` | 1 or 0: the version's files are ready for a start (its init file there, its packing the app's) |
@@ -629,18 +639,22 @@ inbox, the lowest first.
 **What a start needs (contract 2).** Two more calls of the status provider,
 `getContentResolver().call(Uri.parse("content://io.github.m3rt1n99.fafre.status"), <method>, null, <extras>)`, off the
 main thread. They answer allowed callers only, as `play_token`: a refused one gets a null answer, and so does every
-caller of an app of contract 1, which has neither call.
+caller of an app of contract 1 without `game_data`'s `files`, which has neither call.
 
-- `start_needs`, with the start's `GAME_VERSION` (not to be left out here), `MAP` and `MODS` as PLAY takes them, and
-  no other extra of the prefix: what of it the phone has, by the checks a start makes, fetching nothing. The answer:
-  `scfa` (boolean), the SCFA import has its archives and fonts; `version_ready` (boolean); `version_missing` (String[]),
-  the version's entries the phone has not got (*The files*, below), packages and init file, empty for a version that is
-  ready or whose files are all there for `files_finish`; `map_ready` (boolean), true without `MAP`; `map_generated`
-  (boolean), `MAP` is a generated map (`neroxis_map_generator_...`), which FAF's map vault has none of, so that the
-  client brings it only if it makes it itself and otherwise tells the player that generated maps cannot be played on
-  the phone yet, as a start without it ends with `NO_MAP`; `mods_missing` (String[]), the uids of `MODS` that are not on
-  the phone. Or `failure`, `ARGUMENTS` or `STORAGE`, with `message`. The client asks before each start and brings what
-  it names.
+- `start_needs`, with PLAY's extras of what the start plays, under their names with the prefix,
+  `io.github.m3rt1n99.fafre.extra.GAME_VERSION` (int) and the same for `MAP`, `MODS` (String[]), `FEATURED_MOD` and
+  `MOD_FILES`, each optional and by PLAY's rules (*The start*, above), while every other extra is ignored, so that one
+  builder serves PLAY and `start_needs`: what of it the phone has, by the checks a start makes, fetching nothing. The
+  answer: `version` (int), the version it answers for, `GAME_VERSION` or without it the newest ready one, which PLAY
+  would play then, 0 when none is ready; `scfa` (boolean), the SCFA import has its archives and fonts; `version_ready`
+  (boolean), false for a `FEATURED_MOD` other than `faf`; `version_missing` (String[]), the version's entries the phone
+  has not got, named in full as in *The files* below (`game/3841/lua.nx2`), packages and init file, empty for a version
+  that is ready or whose files are all there for `files_finish`, and for version 0 or another featured mod, whose files
+  no entry names; `map_ready` (boolean), true without `MAP`; `map_generated` (boolean), `MAP` is a generated map
+  (`neroxis_map_generator_...`), which FAF's map vault has none of, so that the client brings it only if it makes it
+  itself and otherwise tells the player that generated maps cannot be played on the phone yet, as a start without it
+  ends with `NO_MAP`; `mods_missing` (String[]), the uids of `MODS` that are not on the phone. Or `failure`, `ARGUMENTS`
+  or `STORAGE`, with `message`. The client asks before each start and brings what it names.
 - `room`, with no extras: `allocatable` (long), the bytes Android lets the app allocate on its volume now, its own low
   reserve kept free and the caches it may clear counted (`StorageManager.getAllocatableBytes`), and `spare` (long),
   100,000,000, what each of the app's writes leaves free on top of its own bytes; or `failure` `STORAGE`, with
@@ -652,34 +666,46 @@ inbox (`parity/inbox/`, on the volume of the game's folders, so that a file move
 write grant for that file on a provider of this app's that is not exported (`io.github.m3rt1n99.fafre.inbox`): the
 client's process writes through the descriptor, and there is no second copy. Calls of the status provider begin, check
 and finish what lands there, made as `start_needs` is: off the main thread, as a commit reads its file whole, and for
-allowed callers only. A failure answers as a start's result does: `failure`, its code, and `message`, with `NO_ROOM`
-also `bytes_to_free`. Nothing is locked while the client downloads, as nothing else writes the inbox; a version's lock
-is held for the moves alone. Only in `cards` can the app drop a version's inbox itself, when the Game card's job
-settles on another version and drops what is unfinished of the last one. A version's files come from FAF's API, whose
-list of a version's files has their MD5s, for a player who signed in, as the desktop client gets them: so each
-`game/` entry comes with its MD5. FAF's updater, whose names carry the version (`lua.3840.nx2`, `init_faf_3840.lua`)
-and which has no MD5s, stays the source of `cards`' own downloads alone.
+allowed callers only. The long calls, `files_begin`, `files_commit`, `files_finish` and `game_logs` (*The logs*, below),
+the client makes through `getContentResolver().acquireUnstableContentProviderClient("io.github.m3rt1n99.fafre.status")`
+and its `call(<method>, null, <extras>)`, not `ContentResolver.call()`, whose stable reference ends the client with this
+app's process, should that end during the call. A failure answers as a start's result does: `failure`, its code, and
+`message`, with `NO_ROOM` also `bytes_to_free`. Nothing is locked while the client downloads, as nothing else writes the
+inbox; a version's lock is held for the moves alone. Only in `cards` can the app drop a version's inbox itself, when the
+Game card's job settles on another version and drops what is unfinished of the last one. A version's files come from
+FAF's API, whose list of a version's files has their MD5s, for a player who signed in, as the desktop client gets them:
+so each `game/` entry comes with its MD5. FAF's updater, whose names carry the version (`lua.3840.nx2`,
+`init_faf_3840.lua`) and which has no MD5s, stays the source of `cards`' own downloads alone.
 
 | Entry | The file |
 |---|---|
-| `game/<version>/<package>.nx2` | A package of FAF's game files, named as in FAF's API (`lua.nx2`): one that the game mounts, as `start_needs` names those the phone lacks |
-| `game/<version>/init_faf.lua` | The version's init file |
+| `game/<version>/<package>.nx2` | A package of FAF's game files, in FAF's API the file of the group `gamedata` named `<package>.nx2` (`lua.nx2`): one that the game mounts, as `start_needs` names those the phone lacks |
+| `game/<version>/init_faf.lua` | The version's init file, in FAF's API the file of the group `bin` named `init_faf.lua`, the only one of `bin` that the client sends |
 | `maps/<folder>.zip` | A map's zip, `<folder>` by `MAP`'s rule |
 | `mods/<uid>/<file>` | A mod's zip, `<uid>` by `MODS`' rule and `<file>` by `MOD_FILES`' |
 
+Groups and names are compared in any case, by the client and by the app.
+
 - **`files_begin`**, with `version` (int, 0 when no entry is a version's), `entries` (String[]), `sizes` (long[]: for
   each entry the length its server said, -1 for none) and `md5s` (String[]: for each entry FAF's MD5, 32 hex digits,
-  required for a `game/` entry, `""` for a map's or a mod's without one; a `game/` entry without it gives `ARGUMENTS`);
-  a version's entries are of `version` alone. The app skips what the
-  phone has whole; keeps each entry's size and MD5 beside its part for the entry's commit, also after either app's
-  process ended (a later begin's replace them, and a part longer than its new size starts over); claims the room for
-  what is left with 100 MB to spare, before any grant (each size less its part's length, and the sizes that no server
-  said 750 MB in all, more than a version has needed so far); and grants the caller to write each part
-  (`grantUriPermission`, `FLAG_GRANT_WRITE_URI_PERMISSION`). The answer: `uris` (Parcelable[] of `Uri`) and `offsets`
-  (long[]), for each entry its part's URI and length, where the write goes on, or null and -1 for an entry that `skip`
-  (String[]: whole on the phone already) or `unwanted` (String[]: a package the game does not mount) names; `ready`
-  (boolean), true when `version` is ready, its entries all in `skip` and its inbox gone. Or `failure`: `NO_ROOM`;
-  `ARGUMENTS`, for an entry not of the four forms, twice or of another version, arrays of other lengths, a size below -1
+  upper or lower case, which the app compares in any case, required for a `game/` entry, `""` for a map's or a mod's
+  without one; a `game/` entry without it gives `ARGUMENTS`); a version's entries are of `version` alone. The app skips
+  what the phone has whole; keeps each entry's record, its size and MD5, beside its part for the entry's commit, also
+  after either app's process ended (a later begin's replaces it, and starts the part over, at offset 0, when its MD5 or
+  size differs from the kept one or the part is longer than its size); claims the room for what is left with 100 MB to
+  spare, before any grant (each size less its part's length; for the sizes that no server said, 750 MB in all for a
+  version's `game/` entries, more than a version has needed so far, and for each map or mod 512 MiB, 536,870,912 bytes,
+  the client's cap on its download); and grants the caller to write each part (`grantUriPermission`,
+  `FLAG_GRANT_WRITE_URI_PERMISSION`). A package is whole by the MD5 that its version's manifest keeps for it, with no
+  hashing: one that the manifest does not list, or lists with another MD5, is not whole and is sent again. The manifest
+  keeps each package's MD5 from contract 2 on, as its commit records it, so that a version whose packages `cards`' own
+  download got, from FAF's updater, which has no MD5s, has them sent again once, unless it is ready. The answer: `uris`
+  (Parcelable[] of `Uri`) and `offsets` (long[]), for each entry its part's URI and length, where the write goes on, or
+  null and -1 for an entry that `skipped` (String[]: whole on the phone already) or `unwanted` (String[]: a
+  `game/<version>/<name>` of neither form above, whatever its extension, as the game does not mount it) names; `ready`
+  (boolean), true when `version` is ready, its entries all in `skipped` and its inbox gone. Or `failure`: `NO_ROOM`;
+  `ARGUMENTS`, for an entry of none of the forms `game/<version>/<name>`, `maps/<folder>.zip` and `mods/<uid>/<file>`,
+  of a kind that `files` does not name, twice or of another version, arrays of other lengths, a size below -1
   or an MD5 of another form; `STORAGE`.
 - **The write.** The client opens a URI with `openFileDescriptor(uri, "wa")` to go on at its offset, for the 206 of a
   `Range` request from there, or with `"wt"` to start the part over, for a 200; there is no other mode, and nothing
@@ -688,31 +714,40 @@ and which has no MD5s, stays the source of `cards`' own downloads alone.
   URI that fails to open (`SecurityException`, `FileNotFoundException`) wants a new `files_begin`, which goes on from
   the parts. A disk that becomes full fails a write (`ENOSPC`): the client stops and keeps its parts, and the next
   `files_begin` measures again and answers `NO_ROOM`.
-- **`files_commit`**, with `entry` (String), once the client has written it. First the checks, before any lock, against
-  what the entry's last begin said: its length, where a size was said (`SHORT` for a shorter part, with `offset`, a
-  long, the part's length, which the write goes on from; `CORRUPT` for a longer one); its MD5, where one was given
-  (`CORRUPT`); a package, and a map's or a mod's zip, must open as a zip (`CORRUPT`), which finds a cut-off file or an
-  error page, and without an MD5 that is all: a changed byte within passes, as in this app's own downloads; the init
-  file is UTF-8, with the one place where this app sets the vault (`INIT_FILE`); a map's zip holds its folder's scenario
-  (`NO_MAP`), a mod's zip a mod of that uid (`NO_MOD`), and either one unpacked fits in the room (`NO_ROOM`). A part
-  that `CORRUPT`, `INIT_FILE`, `NO_MAP` or `NO_MOD` turns down is deleted, and its URI stays: a `CORRUPT` one may be
-  written once more, from 0. After `SHORT`, `NO_ROOM` or `BUSY` the part stays for the next commit. Then the move: a
-  package into its version's `gamedata`, under the version's lock (`BUSY` after 2 s), into a folder of an older packing
-  emptied first; the init file stays in the inbox for `files_finish`; a map's or mod's zip unpacks beside its part, and
-  its folder joins the vault whole. The answer: no `failure`, and `ready` (boolean) true when another download got there
-  first: the entry's version is ready, or its map or mod on the phone, and the entry's inbox is gone. Or `failure`:
-  `SHORT`, `CORRUPT`, `INIT_FILE`, `NO_MAP`, `NO_MOD`, `NO_ROOM`, `BUSY`, `ARGUMENTS`, `STORAGE`.
-- **`files_finish`**, with `version` (int) and `not_published` (String[]: the entries of `version_missing` of which the
-  client's source has none for the version), under the version's lock: `lua`, `units` and the init file must be there,
-  and every other package whole or not published, else `INCOMPLETE`, with `missing` (String[]), the entries still to
-  bring. Then the version's `fa_path.lua`, its manifest and, last, its init file by an atomic move, as this app's own
-  download of a version ends: the version is ready, and its inbox, this app's own unfinished downloads of it and their
-  grants go. The answer: no `failure`, with `ready` true when it was ready already; or `failure`: `INCOMPLETE`, `BUSY`,
-  `ARGUMENTS`, `STORAGE`.
-- **`files_drop`**: `entries` (String[]) drops those parts, `version` (int) all of its inbox, and `version` with
-  `ready_too` (boolean) its folder as well, ready or not, the init file first, so that it is no longer ready before
-  anything else of it goes. The answer: no `failure`; or `failure`: `RUNNING` (no version's folder goes while the game
-  runs), `BUSY`, `ARGUMENTS`, `STORAGE`.
+- **`files_commit`**, with `entry` (String), once the client has written it, and for an entry whose begin said -1 the
+  optional `size` (long): the whole length the download's response stated, a 200's `Content-Length` or the total of a
+  206's `Content-Range`. First the checks, before any lock, against what the entry's last begin said, or `size`: its
+  length, where a size was said (`SHORT` for a shorter part, with `offset`, a long, the part's length, which the write
+  goes on from; `CORRUPT` for a longer one); its MD5, where one was given (`CORRUPT`); a package, and a map's or a mod's
+  zip, must open as a zip (`CORRUPT`), which finds a cut-off file or an error page, and without an MD5 that is all: a
+  changed byte within passes, as in this app's own downloads; the init file is UTF-8, with the one place where this app
+  sets the vault (`INIT_FILE`); a map's zip holds its folder's scenario (`NO_MAP`), a mod's zip a mod of that uid
+  (`NO_MOD`), and either one unpacked fits in the room (`NO_ROOM`). A part that `CORRUPT` turns down is deleted, while
+  its record and URI stay: the client writes it again from 0 (`"wt"`) and commits again; the app sets no limit, and the
+  client tries once more, then reports the failure. One that `INIT_FILE`, `NO_MAP` or `NO_MOD` turns down is deleted
+  with its record: its URI fails to open until a new `files_begin`. After `SHORT`, `NO_ROOM` or `BUSY` the part stays
+  for the next commit. Then the move: a package into its version's `gamedata`, under the version's lock (`BUSY` after
+  2 s), into a folder of an older packing emptied first, and its MD5 into the version's manifest; the init file stays in
+  the inbox for `files_finish`; a map's or mod's zip unpacks beside its part, and its folder joins the vault whole. The
+  answer: no `failure`, and `already_ready` (boolean) true when the entry was ready before the commit, as when another
+  download got there first: the entry's version is ready, or its map or mod on the phone, and the entry's inbox is gone.
+  Or `failure`: `SHORT`, `CORRUPT`, `INIT_FILE`, `NO_MAP`, `NO_MOD`, `NO_ROOM`, `BUSY`, `NO_BEGIN`, `ARGUMENTS`,
+  `STORAGE`. A commit is safe to repeat, as after an answer that was lost: before any check, an entry already in its
+  place (one of a ready version, a package whole in its version's `gamedata`, the init file checked in the inbox, a map
+  or mod in the vault) answers no `failure`, and one that has no record and is not in its place `NO_BEGIN`: the client
+  begins again, which starts that part at offset 0.
+- **`files_finish`**, with `version` (int) and the optional `not_published` (String[], none when absent: the entries of
+  `version_missing` of which the client's source has none for the version), under the version's lock: `lua`, `units` and
+  the init file must be there, and every other package whole or not published, else `INCOMPLETE`, with `missing`
+  (String[]), the entries still to bring. `not_published` and `missing` name entries in full, as `version_missing` does
+  (`game/3841/lua.nx2`). Then the version's `fa_path.lua`, its manifest and, last, its init file by an atomic move, as
+  this app's own download of a version ends: the version is ready, and its inbox, this app's own unfinished downloads of
+  it and their grants go. The answer: no `failure`, with `already_ready` true when it was ready already, which a finish
+  answers before any check, so that it is safe to repeat; or `failure`: `INCOMPLETE`, `BUSY`, `ARGUMENTS`, `STORAGE`.
+- **`files_drop`**: `entries` (String[]) drops those parts, `maps_and_mods` (boolean) every part that is no version's,
+  `version` (int) all of its inbox, and `version` with `ready_too` (boolean) its folder as well, ready or not, the init
+  file first, so that it is no longer ready before anything else of it goes. The answer: no `failure`; or `failure`:
+  `RUNNING` (no version's folder goes while the game runs), `BUSY`, `ARGUMENTS`, `STORAGE`.
 
 The parts outlive either app's end and update. A replay comes as before, as `REPLAY`'s data, which this app copies.
 
@@ -729,8 +764,8 @@ cursor) and no call `check_device`: the client keeps its own prediction then.
 |---|---|
 | `verdict` | `runs`, `limited` or `no` |
 | `impact` | The strongest reason's, from the weakest: `none`, `info`, `slower`, `risk`, `blocks` |
-| `codes` | The reasons' codes (below), comma-separated, the strongest first: `"BC_ON_CPU"`, `""` for none |
-| `reasons` | This app's English words for them, a line for each code in that order: the client's words for a code it does not know, as `message` is for a `failure` |
+| `codes` | The reasons' codes (below), each once, comma-separated, the strongest first: `"BC_ON_CPU"`, `""` for none |
+| `reasons` | This app's English words for them, a line for each code in that order, separated by `"\n"`, which no reason holds: the client's words for a code it does not know, as `message` is for a `failure` |
 | `gpu` | `"<device name>, Vulkan <x.y.z>, <driver name> <driver info>"`, or null when the check found no device |
 | `details` | JSON for a details view: `{"facts": {...}, "reasons": [{"code": "...", "impact": "...", "source": "probe" or "game", "detail": "..."}]}`, the reasons in `codes`' order, each with the engine's line or the fact it comes from; `facts` holds the probe report's `fact:` and `runtime:` lines by their first word (`loader`, `device`, `features`, `limits`, `runtime`), each a list of the lines' text after it, for showing, not for rules |
 | `checked_at` | ms since 1970 |
@@ -751,6 +786,7 @@ that a new or renamed one cannot pass unseen. No column has a player's name or a
 | `VULKAN_FEATURES` | blocks | The device lacks dynamic rendering, synchronization2, timeline semaphores or scalar block layout; the detail names which |
 | `DEVICE_FAILED` | blocks | Any other error of the renderer's setup |
 | `DRIVER_CRASHED` | blocks | The probe's process died before its report's end; the detail has Android's reason |
+| `DRIVER_HUNG` | blocks | The probe had not ended its report 30 s after its start, and the app ended its process; the detail names that time |
 | `LOW_RAM_DEVICE` | blocks | Android runs the phone as a low-memory device (`ActivityManager.isLowRamDevice`) |
 | `GAME_RENDERER` | blocks | The game's last start failed in its renderer (source `game`), until a new check |
 | `DESCRIPTOR_LIMITS` | risk | The GPU allows fewer textures or samplers per shader stage than the game's layout has (64 each; the terrain's effect uses 34 and 36): the picture may be wrong, or the game may stop |
@@ -765,10 +801,11 @@ that a new or renamed one cannot pass unseen. No column has a player's name or a
 
 `check_device`, a call as `start_needs` is, with the optional boolean `force` to check again although the check fits:
 the answer has `running` (boolean), true while a check runs, whether this call started it or an earlier one, and false
-when the check fits; or, while the game runs, `busy` (String) with `game` in place of `running`, and no check starts.
-One check runs at a time. The client polls `device_check` every 2 s or so while its `running` is 1, as it does
-`game_data` while `job_running` is 1. This app's own screens start a check too when they come to the front and none
-fits.
+when the check fits; or, while the game runs, `busy` (String) with `game` in place of `running`, and no check starts; or
+`failure` `STORAGE`, with `message`, when a check cannot start for any other reason. One check runs at a time, for 30 s
+at most: the app ends a probe that has not ended its report by then, with `DRIVER_HUNG`. The client polls `device_check`
+every 2 s or so while its `running` is 1, as it does `game_data` while `job_running` is 1. This app's own screens start
+a check too when they come to the front and none fits.
 
 The probe writes its report a line at a time, unbuffered, so that a driver that takes its process down leaves what it
 got to; the logs' zip carries it as `probe.txt`:
@@ -796,7 +833,8 @@ end: PASS <ms>
 - `runtime:`, once the device is up: `GetRuntimeInfo`'s GPU-driven bits (`src/gpg/gal/GpuDriven.h`) and its memory, the
   device's own and the shared, in bytes.
 - `end: PASS <ms>`: the setup took that long. `end: FAIL <file>(<line>) <message>`: the engine's error that the setup
-  threw, `end: FAIL <message>` for another exception. No `end:` line: the process died (`DRIVER_CRASHED`).
+  threw, `end: FAIL <message>` for another exception. No `end:` line: the process died (`DRIVER_CRASHED`), or the app
+  ended it after 30 s (`DRIVER_HUNG`).
 
 **The logs.** For the client's problem report:
 `getContentResolver().call(Uri.parse("content://io.github.m3rt1n99.fafre.status"), "game_logs", null, null)`, off the main
@@ -807,7 +845,8 @@ answer has the zip's `content://` URI as the Parcelable `uri`,
 `OpenableColumns`), which the provider has granted the caller to read (`grantUriPermission`,
 `FLAG_GRANT_READ_URI_PERMISSION`) and the client may hand on with that flag, to an app it shares the zip with; or, when the
 zip could not be written, `message`, why, and no `uri`. No other app can open it. The zip lies in this app's cache until the
-next call, which deletes it and takes its grants back: the client reads or copies it at once.
+next call, which deletes it and takes its grants back: the client reads or copies it at once. The client makes the call
+through an unstable client instead (contract 2: *The files*, above).
 
 | In the zip | |
 |---|---|
