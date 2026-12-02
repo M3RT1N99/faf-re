@@ -670,6 +670,23 @@ public class InboxTest {
         assertFalse(commit(MAP));
     }
 
+    /** A map whose data unpack to more than its directory says, as a zip bomb's, is CORRUPT before it outgrows its claim. */
+    @Test
+    public void aMapThatUnpacksToMoreThanItsDirectorySaysIsCorrupt() throws Exception {
+        String scmap = "SCMP_007/SCMP_007.scmap";
+        byte[] bomb = VaultTest.withSize(VaultTest.zip("SCMP_007/SCMP_007_scenario.lua", "version = 3", scmap,
+            "x".repeat(1 << 20)), scmap, 1000);
+        String uri = bring(MAP, bomb);
+
+        assertEquals("maps/scmp_007.zip does not unpack as its directory says: it unpacks to more than 1011 bytes"
+            + CORRUPT_END, failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage());
+
+        assertEquals("its size, then the 1011 bytes its directory says", Arrays.asList(bomb.length + SPARE, 1011 + SPARE),
+            mRoom.claims);
+        assertFalse(part(uri).exists());
+        assertEquals(Collections.emptyList(), list(vaultMaps()));
+    }
+
     /** A generated map that the client made on the phone, of up to 128 characters, comes as any other map. */
     @Test
     public void aGeneratedMapComesAsAnyOther() throws Exception {

@@ -15,12 +15,14 @@ import java.nio.ByteOrder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
 import java.util.zip.ZipOutputStream;
@@ -337,6 +339,30 @@ public class VaultTest {
         assertEquals("its entry many/65534 is a link (Zip Slip)", found.getMessage());
     }
 
+    /**
+     * An unpacking writes no more than the bytes it may, as a claim of the room counted them, whatever its data inflate to:
+     * ZipInputStream holds an entry's data to its sizes only once it has read it whole, and to a data descriptor's, which a
+     * zip bomb's central directory need not repeat.
+     */
+    @Test
+    public void anUnpackingWritesNoMoreThanItMay() throws IOException {
+        String scmap = "map/map.scmap";
+        File zip = write("map.zip", withSize(zip("map/map_scenario.lua", "version = 3", scmap, "x".repeat(1 << 20)), scmap, 1000));
+        File dest = new File(folder.getRoot(), "unpacked");
+
+        ZipException more = assertThrows(ZipException.class, () -> Vault.unzip(zip, dest, 1011, Cancellation.NONE));
+
+        assertEquals("it unpacks to more than 1011 bytes", more.getMessage());
+        long written;
+        try (Stream<Path> files = Files.walk(dest.toPath())) {
+            written = files.filter(Files::isRegularFile).mapToLong(file -> file.toFile().length()).sum();
+        }
+        assertTrue(written + " bytes written", written <= 1011);
+        File whole = new File(folder.getRoot(), "whole");
+        Vault.unzip(zip, whole, 11 + (1 << 20), Cancellation.NONE);
+        assertEquals("as many as it may", 1 << 20, new File(whole, scmap).length());
+    }
+
     private File write(String name, byte[] bytes) throws IOException {
         File file = new File(folder.getRoot(), name);
         Files.write(file.toPath(), bytes);
@@ -373,6 +399,13 @@ public class VaultTest {
         // Made by Unix, and the mode lrwxrwxrwx in the external attributes' high half.
         bytes[at + 5] = 3;
         ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(at + 38, 0120777 << 16);
+        return bytes;
+    }
+
+    /** {@code zip} with {@code size} as its entry {@code name}'s length unpacked in its central directory alone. */
+    static byte[] withSize(byte[] zip, String name, int size) {
+        byte[] bytes = zip.clone();
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(Header.CENTRAL.of(bytes, name) + 24, size);
         return bytes;
     }
 

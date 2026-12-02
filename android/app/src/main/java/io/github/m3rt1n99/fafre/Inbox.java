@@ -85,8 +85,8 @@ final class Inbox {
         /** The part is shorter than its size: the write goes on from the part's length. */
         SHORT,
         /**
-         * The part is longer than its size, of another MD5, or no zip that unpacks inside its folder: it is deleted, while its
-         * record and URI stay, and the client writes it again from 0.
+         * The part is longer than its size, of another MD5, or no zip that unpacks inside its folder as its directory says: it
+         * is deleted, while its record and URI stay, and the client writes it again from 0.
          */
         CORRUPT,
         /** A map's zip holds no scenario in its folder: the part goes with its record. */
@@ -235,9 +235,10 @@ final class Inbox {
         }
 
         /**
-         * Its zip by the commit's rules (Vault.checkMapZip), the room for it unpacked, then unpacked beside its part and its
-         * folder into the vault by one rename (Vault.extractMap, as the game's own downloads), so that a start never sees half
-         * of it. Nothing cancels the unpacking: the test app's Cancel is for its jobs, not for the client's calls.
+         * Its zip by the commit's rules (Vault.checkMapZip), the room for it unpacked as its directory says, then unpacked
+         * beside its part, to no more than that room, and its folder into the vault by one rename (Vault.extractMap, as the
+         * game's own downloads), so that a start never sees half of it. Nothing cancels the unpacking: the test app's Cancel
+         * is for its jobs, not for the client's calls.
          */
         @Override
         void move(Inbox inbox) throws Failure, IOException {
@@ -252,7 +253,7 @@ final class Inbox {
             }
             inbox.claim("unpacking " + what(), unpacked);
             try {
-                Vault.extractMap(part, Storage.mkdirs(maps()), mMap, Cancellation.NONE);
+                Vault.extractMap(part, Storage.mkdirs(maps()), mMap, unpacked, Cancellation.NONE);
             } catch (ZipException | Vault.Missing e) {
                 // Its entries' own headers, or their data, are not what its directory says.
                 throw inbox.corrupt(this, "does not unpack as its directory says: " + e.getMessage());

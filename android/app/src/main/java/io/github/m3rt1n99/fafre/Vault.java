@@ -120,7 +120,7 @@ final class Vault {
         log.step("Downloading map " + folder);
         downloads.download(Http.MAP_URL + Http.quote(folder) + ".zip", zip, progress);
         try {
-            return extractMap(zip, maps, folder, Cancellation::check);
+            return extractMap(zip, maps, folder, Long.MAX_VALUE, Cancellation::check);
         } finally {
             zip.delete();
         }
@@ -146,7 +146,7 @@ final class Vault {
         File raw = unpacked(zip);
         try {
             Storage.deleteTree(raw);
-            unzip(zip, raw, Cancellation::check);
+            unzip(zip, raw, Long.MAX_VALUE, Cancellation::check);
             File found = findModInfo(raw);
             if (found == null) {
                 throw new Missing(file + " holds no mod_info.lua");
@@ -201,7 +201,7 @@ final class Vault {
         File raw = unpacked(zip);
         try {
             Storage.deleteTree(raw);
-            unzip(zip, raw, Cancellation::check);
+            unzip(zip, raw, Long.MAX_VALUE, Cancellation::check);
             if (findModInfo(raw) == null) {
                 throw new IOException(tag + ".zip holds no mod_info.lua");
             }
@@ -242,13 +242,13 @@ final class Vault {
     /**
      * The map zip's folder that holds the scenario file, as {@code maps/<folder>} (common.py
      * extract_map): the names may differ in case alone, and the folder need not be at the top.
-     * {@code stop}: what stops the unpacking.
+     * {@code most}: the bytes its files may unpack to (unzip); {@code stop}: what stops the unpacking.
      */
-    static File extractMap(File zip, File mapsDir, String folder, Cancellation.Check stop) throws IOException {
+    static File extractMap(File zip, File mapsDir, String folder, long most, Cancellation.Check stop) throws IOException {
         File raw = unpacked(zip);
         try {
             Storage.deleteTree(raw);
-            unzip(zip, raw, stop);
+            unzip(zip, raw, most, stop);
             List<File> found = new ArrayList<>();
             collectMapFolders(raw, found);
             List<File> named = new ArrayList<>();
@@ -289,7 +289,7 @@ final class Vault {
      * A map zip that the FAF client brings (Inbox's commit), checked before it unpacks: it opens as a zip, its names and
      * comments UTF-8 (notUtf8), each of its entries lies inside {@code <folder>/}, in any case, with no absolute path, no
      * "..", no "\" and no link (ZipException: a Zip Slip is a corrupt file), and the folder holds its scenario (Missing). Its
-     * bytes unpacked, as its directory says them.
+     * bytes unpacked, as its directory says them: what its unpacking may write (unzip).
      */
     static long checkMapZip(File zip, String folder) throws IOException {
         long unpacked = 0;
@@ -423,10 +423,14 @@ final class Vault {
         return null;
     }
 
-    /** {@code zip}'s files into {@code dest}, none outside it and its names UTF-8 (ZipException); {@code stop}: what stops it. */
-    static void unzip(File zip, File dest, Cancellation.Check stop) throws IOException {
+    /**
+     * {@code zip}'s files into {@code dest}, none outside it, its names UTF-8 and no more than {@code most} bytes of them, as
+     * a claim of the room counted them (ZipException); {@code stop}: what stops it.
+     */
+    static void unzip(File zip, File dest, long most, Cancellation.Check stop) throws IOException {
         String root = dest.getCanonicalPath() + File.separator;
         byte[] buffer = new byte[1 << 16];
+        long left = most;
         try (ZipInputStream in = new ZipInputStream(new FileInputStream(zip))) {
             ZipEntry entry;
             while ((entry = next(in)) != null) {
@@ -442,6 +446,12 @@ final class Vault {
                 try (OutputStream out = new FileOutputStream(target)) {
                     int read;
                     while ((read = in.read(buffer)) > 0) {
+                        // ZipInputStream holds an entry's data to its sizes only once it has read it whole, and to a data
+                        // descriptor's, which need not be the sizes that the claim counted.
+                        if (read > left) {
+                            throw new ZipException("it unpacks to more than " + most + " bytes");
+                        }
+                        left -= read;
                         out.write(buffer, 0, read);
                         // A big map unpacks for seconds after its download's last byte.
                         stop.check();
