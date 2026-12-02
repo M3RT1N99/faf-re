@@ -734,28 +734,28 @@ Groups and names are compared in any case, by the client and by the app.
   comment that runs to the zip's last byte, and where it leaves a value to a ZIP64 end, one is there and agrees with it
   (`CORRUPT`). A zip that Java 8's ZipFile, on which older Androids' is built, reads with another directory than later
   ones, or of which ZipFile lists another count of entries than that directory has, is `CORRUPT` too. A map's zip has at
-  most 10,000 entries, and their names make at most 10,000 folders, far more than a map has (`CORRUPT`). Its folder
-  holds its scenario (`NO_MAP`), and a mod's zip a mod of that uid (`NO_MOD`). Either one unpacked fits in the room
-  (`NO_ROOM`), as the volume takes it, in blocks of 16 KiB, the most a block has on Android: each file its size in the
-  zip's directory in whole blocks and a block more, for its node, as f2fs gives each file one, and each folder that it
-  makes a block. Sizes that add up to more than any phone holds are `CORRUPT`. A part that `CORRUPT` turns down is
-  deleted, while its record and URI stay: the client writes it again from 0 (`"wt"`) and commits again; the app sets no
-  limit, and the client tries once more, then reports the failure. One that `INIT_FILE`, `NO_MAP` or `NO_MOD` turns down
-  is deleted with its record: its URI fails to open until a new `files_begin`. After `SHORT`, `NO_ROOM` or `BUSY` the
-  part stays for the next commit. Then the move: a package into its version's `gamedata`, under the version's lock
-  (`BUSY` after 2 s), into a folder of an older packing emptied first, and its MD5 into the version's manifest; the init
-  file stays in the inbox for `files_finish`; a map's or mod's zip unpacks beside its part, and its folder joins the
-  vault whole. The unpacking writes each entry of the zip's directory and no other, once, under the exact name that the
-  checks passed, and to no more than its size there (`CORRUPT` for an entry whose own header names another, comes twice
-  or never comes, as after a damaged one, and for data that unpack to more, as a zip bomb's). The answer: no `failure`,
-  and `already_ready` (boolean) true when the entry was ready before the commit, as when another download got there
-  first: the entry's version is ready, or its map or mod on the phone, and the entry's inbox is gone. Or `failure`:
-  `SHORT`, `CORRUPT`, `INIT_FILE`, `NO_MAP`, `NO_MOD`, `NO_ROOM`, `BUSY`, `NO_BEGIN`, `ARGUMENTS`, `STORAGE`. A commit
-  is safe to repeat, as after an answer that was lost: before any check, an entry already in its place (one of a ready
-  version, a package whole in its version's `gamedata`, the init file checked in the inbox, a map in the vault or the
-  SCFA import, as `map_ready` counts it, a mod in the vault) answers no `failure`, and one that has no record and is not
-  in its place `NO_BEGIN`: the client begins again, which starts that part at offset 0. One entry's begins, commits and
-  drops run one at a time: a second commit of it waits for the first, and finds it in its place.
+  most 10,000 entries, each name has at most 1,024 bytes, and the names make at most 10,000 folders, far more than a map
+  has (`CORRUPT`). Its folder holds its scenario (`NO_MAP`), and a mod's zip a mod of that uid (`NO_MOD`). Either one
+  unpacked fits in the room (`NO_ROOM`), as the volume takes it, in blocks of 16 KiB, the most a block has on Android:
+  each file its size in the zip's directory in whole blocks and a block more, for its node, as f2fs gives each file one,
+  and each folder that it makes a block. Sizes that add up to more than any phone holds are `CORRUPT`. A part that
+  `CORRUPT` turns down is deleted, while its record and URI stay: the client writes it again from 0 (`"wt"`) and commits
+  again; the app sets no limit, and the client tries once more, then reports the failure. One that `INIT_FILE`, `NO_MAP`
+  or `NO_MOD` turns down is deleted with its record: its URI fails to open until a new `files_begin`. After `SHORT`,
+  `NO_ROOM` or `BUSY` the part stays for the next commit. Then the move: a package into its version's `gamedata`, under
+  the version's lock (`BUSY` after 2 s), into a folder of an older packing emptied first, and its MD5 into the version's
+  manifest; the init file stays in the inbox for `files_finish`; a map's or mod's zip unpacks beside its part, and its
+  folder joins the vault whole. The unpacking writes each entry of the zip's directory and no other, once, under the
+  exact name that the checks passed, and to no more than its size there (`CORRUPT` for an entry whose own header names
+  another, comes twice or never comes, as after a damaged one, and for data that unpack to more, as a zip bomb's). The
+  answer: no `failure`, and `already_ready` (boolean) true when the entry was ready before the commit, as when another
+  download got there first: the entry's version is ready, or its map or mod on the phone, and the entry's inbox is gone.
+  Or `failure`: `SHORT`, `CORRUPT`, `INIT_FILE`, `NO_MAP`, `NO_MOD`, `NO_ROOM`, `BUSY`, `NO_BEGIN`, `ARGUMENTS`,
+  `STORAGE`. A commit is safe to repeat, as after an answer that was lost: before any check, an entry already in its
+  place (one of a ready version, a package whole in its version's `gamedata`, the init file checked in the inbox, a map
+  in the vault or the SCFA import, as `map_ready` counts it, a mod in the vault) answers no `failure`, and one that has
+  no record and is not in its place `NO_BEGIN`: the client begins again, which starts that part at offset 0. One entry's
+  begins, commits and drops run one at a time: a second commit of it waits for the first, and finds it in its place.
 - **`files_finish`**, with `version` (int) and the optional `not_published` (String[], none when absent: the entries of
   `version_missing` of which the client's source has none for the version), under the version's lock: `lua`, `units` and
   the init file must be there, and every other package whole or not published, else `INCOMPLETE`, with `missing`

@@ -80,6 +80,11 @@ final class Vault {
      */
     private static final int MOST_MAP_ENTRIES = 10_000;
     /**
+     * The most bytes of a name of a map zip's entry: far more than a map's, of a few dozen, or a generated map's, of up to
+     * about 300. The checks keep each name until it unpacks.
+     */
+    private static final int MOST_NAME_BYTES = 1024;
+    /**
      * The most bytes that a block has on the volumes where Android keeps the app's files: f2fs's block is the kernel's page,
      * 4 KiB, or 16 KiB on a 16 KB-page device, the most that Android takes, and ext4's is 4 KiB.
      */
@@ -340,11 +345,11 @@ final class Vault {
 
     /**
      * A map zip that the FAF client brings (Inbox's commit), checked before it unpacks: its central directory has
-     * MOST_MAP_ENTRIES entries at most and no link (checkDirectory); it opens as a zip, and ZipFile lists the entries of
-     * that directory; its names and comments are UTF-8 (notUtf8); each of its entries lies inside {@code <folder>/}, in any
-     * case, with no absolute path, no "..", no "\", and no two have one name, and its names make MOST_MAP_ENTRIES folders at
-     * most (ZipException: a Zip Slip is a corrupt file, and so is a zip that says more than any phone holds); and the folder
-     * holds its scenario (Missing).
+     * MOST_MAP_ENTRIES entries at most, names of MOST_NAME_BYTES at most and no link (checkDirectory); it opens as a zip,
+     * and ZipFile lists the entries of that directory; its names and comments are UTF-8 (notUtf8); each of its entries lies
+     * inside {@code <folder>/}, in any case, with no absolute path, no "..", no "\", and no two have one name, and its names
+     * make MOST_MAP_ENTRIES folders at most (ZipException: a Zip Slip is a corrupt file, and so is a zip that says more than
+     * any phone holds); and the folder holds its scenario (Missing).
      */
     static MapZip checkMapZip(File zip, String folder) throws IOException {
         int headers = checkDirectory(zip);
@@ -411,8 +416,9 @@ final class Vault {
     /**
      * {@code zip}'s central directory, where ZipFile finds it (centralDirectory), header by header from its start to its end,
      * as ZipFile reads it, but before ZipFile, which holds it whole: its entries' count. ZipException for more than
-     * MOST_MAP_ENTRIES entries, for an entry that is a link, which java.util.zip does not show (its external attributes hold
-     * a Unix symbolic link's mode), and where the directory cannot be found or read.
+     * MOST_MAP_ENTRIES entries, for a name of more than MOST_NAME_BYTES, for an entry that is a link, which java.util.zip
+     * does not show (its external attributes hold a Unix symbolic link's mode), and where the directory cannot be found or
+     * read.
      */
     private static int checkDirectory(File zip) throws IOException {
         try (RandomAccessFile file = new RandomAccessFile(zip, "r")) {
@@ -433,6 +439,11 @@ final class Vault {
                     }
                     byte[] name = new byte[header.getShort(28) & 0xFFFF];
                     in.readFully(name);
+                    if (name.length > MOST_NAME_BYTES) {
+                        String head = new String(name, 0, 32, StandardCharsets.UTF_8);
+                        throw new ZipException("its entry " + head + "... has a name of more than " + MOST_NAME_BYTES + " bytes, "
+                            + "far longer than a map's");
+                    }
                     byte[] more = new byte[(header.getShort(30) & 0xFFFF) + (header.getShort(32) & 0xFFFF)];
                     in.readFully(more);
                     boolean unix = (header.getShort(4) & 0xFFFF) >>> 8 == MADE_BY_UNIX;

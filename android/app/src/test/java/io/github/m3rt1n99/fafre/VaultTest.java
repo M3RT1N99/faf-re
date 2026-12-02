@@ -384,9 +384,14 @@ public class VaultTest {
     /** A map zip's names make 10,000 folders at most, also where it lists none of them: each takes a block where it unpacks. */
     @Test
     public void aMapZipsNamesMake10000FoldersAtMost() throws IOException {
-        String scenario = "many/many_scenario.lua";
-        File atMost = write("at-most.zip", zip(scenario, "version = 3", "many/" + "a/".repeat(9_999) + "x", ""));
-        File more = write("more.zip", zip(scenario, "version = 3", "many/" + "a/".repeat(10_000) + "x", ""));
+        // The folder many and 9,999 in it, of a file each, the most entries; then a folder more in one of them.
+        String[] nameText = map("many", 10_000);
+        for (int i = 1; i < 10_000; ++i) {
+            nameText[2 * i] = "many/" + i + "/x";
+        }
+        File atMost = write("at-most.zip", zip(nameText));
+        nameText[2] = "many/1/more/x";
+        File more = write("more.zip", zip(nameText));
 
         Vault.checkMapZip(atMost, "many");
         assertEquals("its names make more than 10000 folders, far more than a map has",
@@ -452,6 +457,21 @@ public class VaultTest {
             assertThrows(ZipException.class, () -> Vault.checkMapZip(link, "many")).getMessage());
         assertEquals("it has a central directory before its ZIP64 end and another before its end",
             assertThrows(ZipException.class, () -> Vault.checkMapZip(two, "many")).getMessage());
+    }
+
+    /**
+     * A map zip's names have 1,024 bytes at most, far more than a map's: the checks keep each name until it unpacks, and a
+     * zip of the client's 512 MiB holds hundreds of megabytes of names.
+     */
+    @Test
+    public void aMapZipsNamesHave1024BytesAtMost() throws IOException {
+        String scenario = "many/many_scenario.lua";
+        File atMost = write("at-most.zip", zip(scenario, "version = 3", "many/" + "a".repeat(1019), ""));
+        File more = write("more.zip", zip(scenario, "version = 3", "many/" + "a".repeat(1020), ""));
+
+        Vault.checkMapZip(atMost, "many");
+        assertEquals("its entry many/" + "a".repeat(27) + "... has a name of more than 1024 bytes, far longer than a map's",
+            assertThrows(ZipException.class, () -> Vault.checkMapZip(more, "many")).getMessage());
     }
 
     private File write(String name, byte[] bytes) throws IOException {
