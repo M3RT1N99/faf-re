@@ -51,6 +51,8 @@ public class InboxTest {
     private static final String MD5_B = "fedcba9876543210fedcba9876543210";
     private static final long NO_SIZE = -1;
     private static final long SPARE = Room.SPARE_BYTES;
+    /** 16 KiB, the most a block has on the volumes where Android keeps the app's files. */
+    private static final int BLOCK = 16 << 10;
     private static final String CORRUPT_END = ": its part is deleted, to be written again from 0";
     private static final String OTHER_KIND = "is of a kind that game_data's files does not name: this build takes maps alone";
     private static final String NO_FORM = "is of none of the forms game/<version>/<name>, maps/<folder>.zip and "
@@ -465,8 +467,9 @@ public class InboxTest {
         assertEquals(0, Inbox.bytes(mStorage));
         assertEquals(Collections.singletonList(uri), mGrants.revoked);
         assertOpensNoMore(uri);
-        assertEquals("its size, then its 19 bytes unpacked, each with the spare", Arrays.asList(zip.length + SPARE, 19 + SPARE),
-            mRoom.claims);
+        // Unpacked, its folders scmp_007, env and decals and the one it unpacks into, and its three files' blocks and nodes.
+        assertEquals("its size, then its 10 blocks unpacked, each with the spare",
+            Arrays.asList(zip.length + SPARE, 10L * BLOCK + SPARE), mRoom.claims);
         assertTrue(StartNeeds.of(mStorage, extras(Launch.EXTRA_MAP, "scmp_007")).mapReady);
     }
 
@@ -722,7 +725,8 @@ public class InboxTest {
         mRoom = new RoomTest.Fake(allocatable::get);
         mInbox = new Inbox(mStorage, mRoom, mGrants);
         String uri = bring(MAP, zip);
-        allocatable.set(SPARE + 4000);
+        // Its 4 blocks unpacked, the scenario's block and node, its folder and the one it unpacks into, less 1000 bytes.
+        allocatable.set(SPARE + 4 * BLOCK - 1000);
 
         Inbox.Failure noRoom = failure(Inbox.Code.NO_ROOM, () -> commit(MAP));
 
@@ -744,8 +748,8 @@ public class InboxTest {
         assertEquals("maps/scmp_007.zip does not unpack as its directory says: its entry " + scmap + " unpacks to more than "
             + "its 1000 bytes" + CORRUPT_END, failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage());
 
-        assertEquals("its size, then the 1011 bytes its directory says", Arrays.asList(bomb.length + SPARE, 1011 + SPARE),
-            mRoom.claims);
+        assertEquals("its size, then the 6 blocks that its directory's 1011 bytes take unpacked",
+            Arrays.asList(bomb.length + SPARE, 6L * BLOCK + SPARE), mRoom.claims);
         assertFalse(part(uri).exists());
         assertEquals(Collections.emptyList(), list(vaultMaps()));
     }
@@ -764,6 +768,71 @@ public class InboxTest {
         assertEquals("maps/scmp_007.zip does not unpack as its directory says: its entry " + small + " unpacks to more than its "
             + "10 bytes" + CORRUPT_END, failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage());
         assertEquals(Collections.emptyList(), list(vaultMaps()));
+    }
+
+    /**
+     * A map's commit claims the room that its entries take on the volume unpacked, not their bytes alone: each file its bytes in
+     * whole blocks of 16 KiB, the most a block has on Android, and a block more for its node, as f2fs gives each file one, and
+     * each folder that it makes a block, listed or not, the one it unpacks into among them. A zip of many empty entries so
+     * needs room that its bytes do not say.
+     */
+    @Test
+    public void aMapClaimsTheBlocksItsEntriesTakeUnpacked() throws Exception {
+        List<String> nameText = new ArrayList<>(Arrays.asList("SCMP_007/SCMP_007_scenario.lua", "version = 3",
+            "SCMP_007/one.dds", "x".repeat(BLOCK), "SCMP_007/more.dds", "x".repeat(BLOCK + 1), "SCMP_007/listed/", "",
+            "SCMP_007/env/decals/x.dds", ""));
+        for (int i = 0; i < 100; ++i) {
+            nameText.add("SCMP_007/e/" + i);
+            nameText.add("");
+        }
+        byte[] zip = VaultTest.zip(nameText.toArray(new String[0]));
+        AtomicLong allocatable = new AtomicLong(4_000_000_000L);
+        mRoom = new RoomTest.Fake(allocatable::get);
+        mInbox = new Inbox(mStorage, mRoom, mGrants);
+        bring(MAP, zip);
+        // The folders scmp_007, listed, env, decals and e and the one it unpacks into; the scenario's and one.dds' block and
+        // node, more.dds' two blocks and node, and the empty files' nodes.
+        long blocks = 6 + 2 + 2 + 3 + 1 + 100;
+        long bytes = 11 + BLOCK + BLOCK + 1;
+        allocatable.set(SPARE + bytes);
+
+        Inbox.Failure noRoom = failure(Inbox.Code.NO_ROOM, () -> commit(MAP));
+
+        assertEquals(blocks * BLOCK - bytes, noRoom.bytesToFree);
+        assertEquals("unpacking the map scmp_007 needs 102 MB: free 2 MB more on the phone", noRoom.getMessage());
+        allocatable.set(4_000_000_000L);
+        assertFalse(commit(MAP));
+        assertEquals(Arrays.asList(zip.length + SPARE, blocks * BLOCK + SPARE), mRoom.claims);
+        assertTrue(new File(vaultMaps(), "scmp_007/e/99").isFile());
+        assertTrue(new File(vaultMaps(), "scmp_007/listed").isDirectory());
+    }
+
+    /** A zip of more than 10,000 entries is CORRUPT, before it claims or writes anything: far more than a map has. */
+    @Test
+    public void aMapZipOfMoreThan10000EntriesIsCorruptAndNothingOfItIsWritten() throws Exception {
+        byte[] zip = VaultTest.zip(VaultTest.map("SCMP_007", 10_001));
+        String uri = bring(MAP, zip);
+
+        assertEquals("maps/scmp_007.zip is no zip that unpacks inside scmp_007/: it has more than 10000 entries, far more than "
+            + "a map has" + CORRUPT_END, failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage());
+
+        assertEquals("its size alone", Collections.singletonList(zip.length + SPARE), mRoom.claims);
+        assertFalse(part(uri).exists());
+        assertEquals("the record alone", Collections.singletonList("record.json"), list(new File(inboxMaps(), "scmp_007")));
+        assertEquals(Collections.emptyList(), list(vaultMaps()));
+    }
+
+    /** Sizes that add up to more than any phone holds are CORRUPT, before a claim that a long would not hold with its spare. */
+    @Test
+    public void aMapZipWhoseSizesAddUpToMoreThanAnyPhoneHoldsIsCorrupt() throws Exception {
+        String scmap = "SCMP_007/SCMP_007.scmap";
+        byte[] zip = VaultTest.withZip64Size(VaultTest.zip("SCMP_007/SCMP_007_scenario.lua", "version = 3", scmap, "map"), scmap,
+            Long.MAX_VALUE);
+        bring(MAP, zip);
+
+        assertEquals("maps/scmp_007.zip is no zip that unpacks inside scmp_007/: its entries' sizes add up to more than any "
+            + "phone holds" + CORRUPT_END, failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage());
+        assertEquals("its size alone", Collections.singletonList(zip.length + SPARE), mRoom.claims);
     }
 
     /** A generated map that the client made on the phone, of up to 128 characters, comes as any other map. */

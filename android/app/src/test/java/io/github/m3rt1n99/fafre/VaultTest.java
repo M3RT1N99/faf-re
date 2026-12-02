@@ -316,27 +316,18 @@ public class VaultTest {
     }
 
     /**
-     * A client's map zip's link is found in ZIP64's central directory too, which ZipOutputStream writes from 65,535 entries
-     * on: java.util.zip shows no entry's mode, so the check reads the directory itself.
+     * A client's map zip's link is found in ZIP64's central directory too, which some writers write for any zip: java.util.zip
+     * shows no entry's mode, so the check reads the directory itself.
      */
     @Test
     public void aLinkIsFoundInAZip64sCentralDirectoryToo() throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
-            zip.putNextEntry(new ZipEntry("many/many_scenario.lua"));
-            zip.write("version = 3".getBytes(StandardCharsets.UTF_8));
-            zip.closeEntry();
-            for (int i = 1; i < 0xFFFF; ++i) {
-                zip.putNextEntry(new ZipEntry("many/" + i));
-                zip.closeEntry();
-            }
-        }
-        File plain = write("many.zip", bytes.toByteArray());
-        File link = write("link.zip", asLink(bytes.toByteArray(), "many/65534"));
+        byte[] zip64 = asZip64(zip("many/many_scenario.lua", "version = 3", "many/lua", "/etc"));
+        File plain = write("many.zip", zip64);
+        File link = write("link.zip", asLink(zip64, "many/lua"));
 
-        assertEquals("its bytes unpacked", 11, Vault.checkMapZip(plain, "many").bytes);
+        Vault.checkMapZip(plain, "many");
         ZipException found = assertThrows(ZipException.class, () -> Vault.checkMapZip(link, "many"));
-        assertEquals("its entry many/65534 is a link (Zip Slip)", found.getMessage());
+        assertEquals("its entry many/lua is a link (Zip Slip)", found.getMessage());
     }
 
     /**
@@ -365,10 +356,57 @@ public class VaultTest {
         assertEquals("whole", 1 << 20, new File(whole, scmap).length());
     }
 
+    /**
+     * A map zip has 10,000 entries at most, far more than a map has: each takes a block at least where it unpacks, and time
+     * under its entry's lock.
+     */
+    @Test
+    public void aMapZipHas10000EntriesAtMost() throws IOException {
+        File atMost = write("at-most.zip", zip(map("many", 10_000)));
+        File more = write("more.zip", zip(map("many", 10_001)));
+
+        Vault.checkMapZip(atMost, "many");
+        assertEquals("it has more than 10000 entries, far more than a map has",
+            assertThrows(ZipException.class, () -> Vault.checkMapZip(more, "many")).getMessage());
+    }
+
+    /** A map zip's entries are counted in its central directory, as ZipFile lists them, not by the count that its end says. */
+    @Test
+    public void aMapZipsEntriesAreCountedInItsDirectoryNotByItsEnd() throws IOException {
+        File more = write("more.zip", withEndCount(zip(map("many", 10_001)), 1));
+
+        assertEquals("it has more than 10000 entries, far more than a map has",
+            assertThrows(ZipException.class, () -> Vault.checkMapZip(more, "many")).getMessage());
+    }
+
+    /** A map zip's names make 10,000 folders at most, also where it lists none of them: each takes a block where it unpacks. */
+    @Test
+    public void aMapZipsNamesMake10000FoldersAtMost() throws IOException {
+        String scenario = "many/many_scenario.lua";
+        File atMost = write("at-most.zip", zip(scenario, "version = 3", "many/" + "a/".repeat(9_999) + "x", ""));
+        File more = write("more.zip", zip(scenario, "version = 3", "many/" + "a/".repeat(10_000) + "x", ""));
+
+        Vault.checkMapZip(atMost, "many");
+        assertEquals("its names make more than 10000 folders, far more than a map has",
+            assertThrows(ZipException.class, () -> Vault.checkMapZip(more, "many")).getMessage());
+    }
+
     private File write(String name, byte[] bytes) throws IOException {
         File file = new File(folder.getRoot(), name);
         Files.write(file.toPath(), bytes);
         return file;
+    }
+
+    /** The map {@code folder}'s scenario and empty files in its folder e/, {@code entries} in all, as zip's names and texts. */
+    static String[] map(String folder, int entries) {
+        String[] nameText = new String[2 * entries];
+        nameText[0] = folder + "/" + folder + "_scenario.lua";
+        nameText[1] = "version = 3";
+        for (int i = 1; i < entries; ++i) {
+            nameText[2 * i] = folder + "/e/" + i;
+            nameText[2 * i + 1] = "";
+        }
+        return nameText;
     }
 
     /** A zip of these entries, each name followed by its text, a name with a / at its end a folder's. */
@@ -451,6 +489,59 @@ public class VaultTest {
         end.putShort(endAt + 10, (short) (end.getShort(endAt + 10) - 1));
         end.putInt(endAt + 12, end.getInt(endAt + 12) - length);
         return bytes;
+    }
+
+    /**
+     * {@code zip}, which has no comment, with {@code size} as its entry {@code name}'s length unpacked in its central
+     * directory alone: in ZIP64's extra field, as a zip says a length of 4 GB or more, which the header's own field leaves to it.
+     */
+    static byte[] withZip64Size(byte[] zip, String name, long size) {
+        int at = Header.CENTRAL.of(zip, name);
+        ByteBuffer header = ByteBuffer.wrap(zip).order(ByteOrder.LITTLE_ENDIAN);
+        assertEquals("no extra field yet", 0, header.getShort(at + 30));
+        int extraAt = at + Header.CENTRAL.nameAt + (header.getShort(at + 28) & 0xFFFF);
+        ByteBuffer bytes = ByteBuffer.allocate(zip.length + 12).order(ByteOrder.LITTLE_ENDIAN);
+        // ZIP64's extra field: its id, its length, and the entry's length unpacked.
+        bytes.put(zip, 0, extraAt).putShort((short) 1).putShort((short) 8).putLong(size).put(zip, extraAt, zip.length - extraAt);
+        bytes.putInt(at + 24, -1).putShort(at + 30, (short) 12);
+        int endAt = bytes.capacity() - 22;
+        bytes.putInt(endAt + 12, bytes.getInt(endAt + 12) + 12);
+        return bytes.array();
+    }
+
+    /** {@code zip}, which has no comment, with {@code count} as its end's count of its entries, on its disk and in all. */
+    static byte[] withEndCount(byte[] zip, int count) {
+        byte[] bytes = zip.clone();
+        ByteBuffer end = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        int endAt = bytes.length - 22;
+        assertEquals(0x06054b50, end.getInt(endAt));
+        end.putShort(endAt + 8, (short) count).putShort(endAt + 10, (short) count);
+        return bytes;
+    }
+
+    /**
+     * {@code zip}, which has no comment, with ZIP64's end of its central directory and its locator before its own end, whose
+     * fields leave the count, the size and the place of the directory to ZIP64's: as writers that write ZIP64 for any zip.
+     */
+    static byte[] asZip64(byte[] zip) {
+        ByteBuffer in = ByteBuffer.wrap(zip).order(ByteOrder.LITTLE_ENDIAN);
+        int endAt = zip.length - 22;
+        assertEquals(0x06054b50, in.getInt(endAt));
+        long entries = in.getShort(endAt + 10) & 0xFFFF;
+        long size = in.getInt(endAt + 12) & 0xFFFFFFFFL;
+        long offset = in.getInt(endAt + 16) & 0xFFFFFFFFL;
+        ByteBuffer bytes = ByteBuffer.allocate(zip.length + 56 + 20).order(ByteOrder.LITTLE_ENDIAN);
+        bytes.put(zip, 0, endAt);
+        // ZIP64's end: its signature, its length after this field, the versions, the disks, its entries on its disk and in
+        // all, and the directory's size and place.
+        bytes.putInt(0x06064b50).putLong(44).putShort((short) 45).putShort((short) 45).putInt(0).putInt(0).putLong(entries)
+            .putLong(entries).putLong(size).putLong(offset);
+        // Its locator: the disk with it, where it is, and the disks.
+        bytes.putInt(0x07064b50).putInt(0).putLong(endAt).putInt(1);
+        // The zip's own end.
+        bytes.putInt(0x06054b50).putShort((short) 0).putShort((short) 0).putShort((short) 0xFFFF).putShort((short) 0xFFFF)
+            .putInt(-1).putInt(-1).putShort((short) 0);
+        return bytes.array();
     }
 
     /** An entry's headers in a zip: its own, before its data, and its central directory's. */

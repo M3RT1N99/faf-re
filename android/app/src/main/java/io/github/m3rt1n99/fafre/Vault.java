@@ -69,6 +69,21 @@ final class Vault {
     private static final int MADE_BY_UNIX = 3;
     private static final int MODE_TYPE = 0xF000;
     private static final int MODE_LINK = 0xA000;
+    /**
+     * The most entries of a map zip that the FAF client brings, and the most folders that its names make: far more than a
+     * map has. Each takes a block at least where it unpacks, and its time under its entry's lock.
+     */
+    private static final int MOST_MAP_ENTRIES = 10_000;
+    /**
+     * The most bytes that a block has on the volumes where Android keeps the app's files: f2fs's block is the kernel's page,
+     * 4 KiB, or 16 KiB on a 16 KB-page device, the most that Android takes, and ext4's is 4 KiB.
+     */
+    private static final long BLOCK_BYTES = 16 << 10;
+    /**
+     * The most room that a map unpacked may take, 4.6 EB: more than any phone holds, and far below where its claim with the
+     * spare, or the line that says it, would pass what a long holds.
+     */
+    private static final long MOST_ROOM = 1L << 62;
 
     private Vault() {
     }
@@ -294,26 +309,41 @@ final class Vault {
 
     /** A map zip that the commit's checks passed (checkMapZip): what its unpacking may write, and the room that takes. */
     static final class MapZip {
-        /** Its entries' bytes unpacked, as its directory says them, by their exact names: all that its unpacking writes (unzip). */
+        /** Its entries' bytes unpacked, as its directory says them, by their exact names: all that its unpacking writes. */
         final Map<String, Long> sizes;
-        /** Its bytes unpacked in all, as its directory says them: the room that its unpacking takes. */
-        final long bytes;
+        /**
+         * The room that its unpacking takes on the volume, in bytes, in blocks of BLOCK_BYTES: each file its bytes in whole
+         * blocks and a block more, for its node, as f2fs, Android's usual volume, gives each file one, and each folder that
+         * it makes a block, the one that it unpacks into among them. The few blocks more that f2fs gives a folder of many
+         * names, or a file of many megabytes for their addresses, are the spare's.
+         */
+        final long room;
 
-        private MapZip(Map<String, Long> sizes, long bytes) {
+        private MapZip(Map<String, Long> sizes, long room) {
             this.sizes = Collections.unmodifiableMap(sizes);
-            this.bytes = bytes;
+            this.room = room;
         }
     }
 
+    /** A folder that a map zip's names make where it unpacks, and the folders that they make in it, by their names. */
+    private static final class Folder {
+        final Map<String, Folder> folders = new HashMap<>();
+    }
+
     /**
-     * A map zip that the FAF client brings (Inbox's commit), checked before it unpacks: it opens as a zip, its names and
-     * comments UTF-8 (notUtf8), each of its entries lies inside {@code <folder>/}, in any case, with no absolute path, no
-     * "..", no "\" and no link, and no two have one name (ZipException: a Zip Slip is a corrupt file), and the folder holds
-     * its scenario (Missing).
+     * A map zip that the FAF client brings (Inbox's commit), checked before it unpacks: its central directory has
+     * MOST_MAP_ENTRIES entries at most and no link (checkDirectory); it opens as a zip, its names and comments UTF-8
+     * (notUtf8); each of its entries lies inside {@code <folder>/}, in any case, with no absolute path, no "..", no "\",
+     * and no two have one name, and its names make MOST_MAP_ENTRIES folders at most (ZipException: a Zip Slip is a corrupt
+     * file, and so is a zip that says more than any phone holds); and the folder holds its scenario (Missing).
      */
     static MapZip checkMapZip(File zip, String folder) throws IOException {
+        checkDirectory(zip);
         Map<String, Long> sizes = new HashMap<>();
-        long bytes = 0;
+        Folder root = new Folder();
+        int folders = 0;
+        // The folder that it unpacks into.
+        long blocks = 1;
         boolean scenario = false;
         // ZipFile decodes the names and the comments as it opens or as it lists them, by its version.
         try (ZipFile file = new ZipFile(zip)) {
@@ -329,47 +359,73 @@ final class Vault {
                 if (sizes.put(name, size) != null) {
                     throw new ZipException("its entry " + name + " is in it twice");
                 }
-                bytes += size;
-                scenario |= path.size() == 2 && !entry.isDirectory() && isScenario(path.get(1));
+                // Each folder on its path once, also one that no entry lists: all its parts but the last, "" for a folder's own.
+                Folder in = root;
+                for (String part : path.subList(0, path.size() - 1)) {
+                    Folder next = in.folders.get(part);
+                    if (next == null) {
+                        if (folders == MOST_MAP_ENTRIES) {
+                            throw new ZipException("its names make more than " + MOST_MAP_ENTRIES + " folders, far more than a "
+                                + "map has");
+                        }
+                        next = new Folder();
+                        in.folders.put(part, next);
+                        ++folders;
+                        ++blocks;
+                    }
+                    in = next;
+                }
+                if (!entry.isDirectory()) {
+                    blocks += size / BLOCK_BYTES + (size % BLOCK_BYTES == 0 ? 1 : 2);
+                    scenario |= path.size() == 2 && isScenario(path.get(1));
+                }
+                // Checked at each entry, before a sum of sizes could pass what a long holds.
+                if (blocks > MOST_ROOM / BLOCK_BYTES) {
+                    throw new ZipException("its entries' sizes add up to more than any phone holds");
+                }
             }
         } catch (IllegalArgumentException e) {
             throw notUtf8(e);
         }
-        String link = link(zip);
-        if (link != null) {
-            throw new ZipException("its entry " + link + " is a link (Zip Slip)");
-        }
         if (!scenario) {
             throw new Missing("its folder " + folder + "/ holds no scenario file");
         }
-        return new MapZip(sizes, bytes);
+        return new MapZip(sizes, blocks * BLOCK_BYTES);
     }
 
     /**
-     * The name of the first entry that {@code zip}'s central directory has as a link, or null: java.util.zip shows no
-     * entry's external attributes, where a Unix symbolic link's mode is. ZipException where the directory cannot be read.
+     * {@code zip}'s central directory, header by header from its start to its end, as ZipFile reads it, but before ZipFile,
+     * which holds it whole: ZipException for more than MOST_MAP_ENTRIES entries, for an entry that is a link, which
+     * java.util.zip does not show (its external attributes hold a Unix symbolic link's mode), and where the directory cannot
+     * be read.
      */
-    private static String link(File zip) throws IOException {
+    private static void checkDirectory(File zip) throws IOException {
         try (RandomAccessFile file = new RandomAccessFile(zip, "r")) {
             long[] directory = centralDirectory(file);
             file.seek(directory[0]);
             // The channel's position is the file's; closing the stream closes the file.
             try (DataInputStream in = new DataInputStream(new BufferedInputStream(Channels.newInputStream(file.getChannel())))) {
                 ByteBuffer header = ByteBuffer.allocate(CENTRAL_SIZE).order(ByteOrder.LITTLE_ENDIAN);
-                for (long i = 0; i < directory[1]; ++i) {
+                // By the directory's end, not by the count that the zip's end says, which ZipFile does not take either.
+                int entries = 0;
+                for (long at = directory[0]; at + CENTRAL_SIZE <= directory[1]; ++entries) {
+                    if (entries == MOST_MAP_ENTRIES) {
+                        throw new ZipException("it has more than " + MOST_MAP_ENTRIES + " entries, far more than a map has");
+                    }
                     in.readFully(header.array());
                     if (header.getInt(0) != CENTRAL_SIGNATURE) {
-                        throw new ZipException("its central directory has no header for its entry " + i);
+                        throw new ZipException("its central directory has no header for its entry " + entries);
                     }
                     byte[] name = new byte[header.getShort(28) & 0xFFFF];
                     in.readFully(name);
-                    in.readFully(new byte[(header.getShort(30) & 0xFFFF) + (header.getShort(32) & 0xFFFF)]);
+                    byte[] more = new byte[(header.getShort(30) & 0xFFFF) + (header.getShort(32) & 0xFFFF)];
+                    in.readFully(more);
                     boolean unix = (header.getShort(4) & 0xFFFF) >>> 8 == MADE_BY_UNIX;
                     if (unix && (header.getInt(38) >>> 16 & MODE_TYPE) == MODE_LINK) {
-                        return new String(name, StandardCharsets.UTF_8);
+                        throw new ZipException("its entry " + new String(name, StandardCharsets.UTF_8) + " is a link (Zip Slip)");
                     }
+                    at += CENTRAL_SIZE + name.length + more.length;
                 }
-                return null;
             }
         } catch (EOFException e) {
             throw new ZipException("its central directory ends before its last entry");
@@ -377,8 +433,8 @@ final class Vault {
     }
 
     /**
-     * Where {@code file}'s central directory begins, and its entries' count: by its end, or ZIP64's end where that says so,
-     * the directory right before it, as ZipFile reads it.
+     * Where {@code file}'s central directory begins and ends: by its end, or ZIP64's end where that says so, the directory
+     * right before it, as ZipFile reads it.
      */
     private static long[] centralDirectory(RandomAccessFile file) throws IOException {
         long length = file.length();
@@ -392,9 +448,8 @@ final class Vault {
                 continue;
             }
             long position = length - tail + at;
-            long entries = end.getShort(at + 10) & 0xFFFF;
             long size = end.getInt(at + 12) & 0xFFFFFFFFL;
-            if (entries == 0xFFFF || size == 0xFFFFFFFFL || end.getInt(at + 16) == -1) {
+            if ((end.getShort(at + 10) & 0xFFFF) == 0xFFFF || size == 0xFFFFFFFFL || end.getInt(at + 16) == -1) {
                 int locator = at - ZIP64_LOCATOR_SIZE;
                 if (locator < 0 || end.getInt(locator) != ZIP64_LOCATOR_SIGNATURE) {
                     throw new ZipException("its ZIP64 end has no locator");
@@ -406,13 +461,12 @@ final class Vault {
                 if (zip64.getInt(0) != ZIP64_END_SIGNATURE) {
                     throw new ZipException("its ZIP64 end is not where its locator says");
                 }
-                entries = zip64.getLong(32);
                 size = zip64.getLong(40);
             }
-            if (entries < 0 || size < 0 || size > position) {
+            if (size < 0 || size > position) {
                 throw new ZipException("its central directory does not fit in it");
             }
-            return new long[] {position - size, entries};
+            return new long[] {position - size, position};
         }
         throw new ZipException("it has no end of its central directory");
     }
