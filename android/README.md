@@ -734,8 +734,9 @@ Groups and names are compared in any case, by the client and by the app.
   comment that runs to the zip's last byte, and where it leaves a value to a ZIP64 end, one is there and agrees with it
   (`CORRUPT`). A zip that Java 8's ZipFile, on which older Androids' is built, reads with another directory than later
   ones, or of which ZipFile lists another count of entries than that directory has, is `CORRUPT` too. A map's zip has at
-  most 10,000 entries, each name has at most 1,024 bytes, and the names make at most 10,000 folders, far more than a map
-  has (`CORRUPT`). Its folder holds its scenario (`NO_MAP`), and a mod's zip a mod of that uid (`NO_MOD`). Either one
+  most 10,000 entries in a central directory of at most 16 MiB, each name has at most 1,024 bytes, and the names make at
+  most 10,000 folders, far more than a map has (`CORRUPT`); each file or folder name in them has at most 255 bytes, the
+  most a volume takes (`CORRUPT`, where the unpacking would fail as if the storage had). Its folder holds its scenario (`NO_MAP`), and a mod's zip a mod of that uid (`NO_MOD`). Either one
   unpacked fits in the room (`NO_ROOM`), as the volume takes it, in blocks of 16 KiB, the most a block has on Android:
   each file its size in the zip's directory in whole blocks and a block more, for its node, as f2fs gives each file one,
   and each folder that it makes a block. Sizes that add up to more than any phone holds are `CORRUPT`. A part that

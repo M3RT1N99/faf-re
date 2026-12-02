@@ -466,11 +466,50 @@ public class VaultTest {
     @Test
     public void aMapZipsNamesHave1024BytesAtMost() throws IOException {
         String scenario = "many/many_scenario.lua";
-        File atMost = write("at-most.zip", zip(scenario, "version = 3", "many/" + "a".repeat(1019), ""));
-        File more = write("more.zip", zip(scenario, "version = 3", "many/" + "a".repeat(1020), ""));
+        // Folders of 254 bytes' names, as no file or folder name may have more than 255.
+        String atMostName = "many/" + ("a".repeat(254) + "/").repeat(3) + "a".repeat(254);
+        File atMost = write("at-most.zip", zip(scenario, "version = 3", atMostName, ""));
+        File more = write("more.zip", zip(scenario, "version = 3", atMostName + "a", ""));
 
+        assertEquals(1024, atMostName.length());
         Vault.checkMapZip(atMost, "many");
         assertEquals("its entry many/" + "a".repeat(27) + "... has a name of more than 1024 bytes, far longer than a map's",
+            assertThrows(ZipException.class, () -> Vault.checkMapZip(more, "many")).getMessage());
+    }
+
+    /**
+     * A map zip's file and folder names have 255 bytes at most, NAME_MAX of the volumes where Android keeps the app's files:
+     * a longer one failed only where it unpacked, which the commit answered as the phone's storage failing.
+     */
+    @Test
+    public void aMapZipsFileAndFolderNamesHave255BytesAtMost() throws IOException {
+        String scenario = "many/many_scenario.lua";
+        // Two bytes in UTF-8 each: 127 of them and an "a" are 255 bytes.
+        File atMost = write("at-most.zip", zip(scenario, "version = 3", "many/" + "é".repeat(127) + "a", "",
+            "many/" + "b".repeat(255) + "/c", ""));
+        File file = write("file.zip", zip(scenario, "version = 3", "many/" + "é".repeat(128), ""));
+        File folder = write("folder.zip", zip(scenario, "version = 3", "many/" + "b".repeat(256) + "/c", ""));
+
+        Vault.checkMapZip(atMost, "many");
+        assertEquals("its entry many/" + "é".repeat(13) + "�... has a file or folder name of more than 255 bytes, "
+            + "more than a volume takes", assertThrows(ZipException.class, () -> Vault.checkMapZip(file, "many")).getMessage());
+        assertEquals("its entry many/" + "b".repeat(27) + "... has a file or folder name of more than 255 bytes, more than a "
+            + "volume takes", assertThrows(ZipException.class, () -> Vault.checkMapZip(folder, "many")).getMessage());
+    }
+
+    /**
+     * A map zip's central directory has 16 MiB at most, far more than a map's: ZipFile holds it whole in memory, which the
+     * comments or extra fields of a zip within the client's 512 MiB could fill.
+     */
+    @Test
+    public void aMapZipsCentralDirectoryHas16MiBAtMost() throws IOException {
+        String comment = "c".repeat(60_000);
+        // About 16.2 and 18 MB.
+        File atMost = write("at-most.zip", zip(StandardCharsets.UTF_8, comment, map("many", 270)));
+        File more = write("more.zip", zip(StandardCharsets.UTF_8, comment, map("many", 300)));
+
+        Vault.checkMapZip(atMost, "many");
+        assertEquals("its central directory has more than 16777216 bytes, far more than a map's",
             assertThrows(ZipException.class, () -> Vault.checkMapZip(more, "many")).getMessage());
     }
 

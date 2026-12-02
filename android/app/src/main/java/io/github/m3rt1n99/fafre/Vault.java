@@ -85,6 +85,16 @@ final class Vault {
      */
     private static final int MOST_NAME_BYTES = 1024;
     /**
+     * The most bytes of a file's or a folder's name in a map zip's names, between their "/": NAME_MAX of f2fs and ext4, where
+     * Android keeps the app's files. A longer one would fail only where it unpacks, as if the phone's storage had.
+     */
+    private static final int MOST_PART_BYTES = 255;
+    /**
+     * The most bytes of a map zip's central directory: far more than a map's, of a few kilobytes, and more than its most
+     * entries with their longest names take. ZipFile holds it whole in memory, which extra fields and comments could fill.
+     */
+    private static final int MOST_DIRECTORY_BYTES = 16 << 20;
+    /**
      * The most bytes that a block has on the volumes where Android keeps the app's files: f2fs's block is the kernel's page,
      * 4 KiB, or 16 KiB on a 16 KB-page device, the most that Android takes, and ext4's is 4 KiB.
      */
@@ -345,7 +355,8 @@ final class Vault {
 
     /**
      * A map zip that the FAF client brings (Inbox's commit), checked before it unpacks: its central directory has
-     * MOST_MAP_ENTRIES entries at most, names of MOST_NAME_BYTES at most and no link (checkDirectory); it opens as a zip,
+     * MOST_DIRECTORY_BYTES at most, MOST_MAP_ENTRIES entries at most, names of MOST_NAME_BYTES at most with file and folder
+     * names of MOST_PART_BYTES at most, and no link (checkDirectory); it opens as a zip,
      * and ZipFile lists the entries of that directory; its names and comments are UTF-8 (notUtf8); each of its entries lies
      * inside {@code <folder>/}, in any case, with no absolute path, no "..", no "\", and no two have one name, and its names
      * make MOST_MAP_ENTRIES folders at most (ZipException: a Zip Slip is a corrupt file, and so is a zip that says more than
@@ -415,14 +426,18 @@ final class Vault {
 
     /**
      * {@code zip}'s central directory, where ZipFile finds it (centralDirectory), header by header from its start to its end,
-     * as ZipFile reads it, but before ZipFile, which holds it whole: its entries' count. ZipException for more than
-     * MOST_MAP_ENTRIES entries, for a name of more than MOST_NAME_BYTES, for an entry that is a link, which java.util.zip
-     * does not show (its external attributes hold a Unix symbolic link's mode), and where the directory cannot be found or
-     * read.
+     * as ZipFile reads it, but before ZipFile, which holds it whole: its entries' count. ZipException for a directory of more
+     * than MOST_DIRECTORY_BYTES, for more than MOST_MAP_ENTRIES entries, for a name of more than MOST_NAME_BYTES or with a
+     * file or folder name of more than MOST_PART_BYTES, for an entry that is a link, which java.util.zip does not show (its
+     * external attributes hold a Unix symbolic link's mode), and where the directory cannot be found or read.
      */
     private static int checkDirectory(File zip) throws IOException {
         try (RandomAccessFile file = new RandomAccessFile(zip, "r")) {
             long[] directory = centralDirectory(file);
+            if (directory[1] - directory[0] > MOST_DIRECTORY_BYTES) {
+                throw new ZipException("its central directory has more than " + MOST_DIRECTORY_BYTES + " bytes, far more than a "
+                    + "map's");
+            }
             file.seek(directory[0]);
             // The channel's position is the file's; closing the stream closes the file.
             try (DataInputStream in = new DataInputStream(new BufferedInputStream(Channels.newInputStream(file.getChannel())))) {
@@ -440,9 +455,12 @@ final class Vault {
                     byte[] name = new byte[header.getShort(28) & 0xFFFF];
                     in.readFully(name);
                     if (name.length > MOST_NAME_BYTES) {
-                        String head = new String(name, 0, 32, StandardCharsets.UTF_8);
-                        throw new ZipException("its entry " + head + "... has a name of more than " + MOST_NAME_BYTES + " bytes, "
+                        throw new ZipException("its entry " + head(name) + " has a name of more than " + MOST_NAME_BYTES + " bytes, "
                             + "far longer than a map's");
+                    }
+                    if (longestPart(name) > MOST_PART_BYTES) {
+                        throw new ZipException("its entry " + head(name) + " has a file or folder name of more than "
+                            + MOST_PART_BYTES + " bytes, more than a volume takes");
                     }
                     byte[] more = new byte[(header.getShort(30) & 0xFFFF) + (header.getShort(32) & 0xFFFF)];
                     in.readFully(more);
@@ -457,6 +475,22 @@ final class Vault {
         } catch (EOFException e) {
             throw new ZipException("its central directory ends before its last entry");
         }
+    }
+
+    /** A name of more than 32 bytes, as a message shows it: its first 32. */
+    private static String head(byte[] name) {
+        return new String(name, 0, 32, StandardCharsets.UTF_8) + "...";
+    }
+
+    /** The bytes of the longest file or folder name in a zip entry's {@code name}, between its "/". */
+    private static int longestPart(byte[] name) {
+        int longest = 0;
+        int part = 0;
+        for (byte b : name) {
+            part = b == '/' ? 0 : part + 1;
+            longest = Math.max(longest, part);
+        }
+        return longest;
     }
 
     /**
