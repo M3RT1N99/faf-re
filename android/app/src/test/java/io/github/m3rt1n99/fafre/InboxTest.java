@@ -704,6 +704,21 @@ public class InboxTest {
         assertEquals(Collections.emptyList(), list(vaultMaps()));
     }
 
+    /**
+     * A ZIP64 locator that leads out of the zip, where its end leaves its count to ZIP64's, is CORRUPT, as any zip whose
+     * directory is not found: the phone's storage did not fail, and the part does not stay for a commit that fails alike.
+     */
+    @Test
+    public void aZip64LocatorThatLeadsOutOfTheZipIsCorrupt() throws Exception {
+        for (long offset : new long[] {-5, Long.MAX_VALUE}) {
+            String uri = bring(MAP, VaultTest.withZip64Locator(scmp007(), offset));
+
+            assertEquals(offset + "", "maps/scmp_007.zip is no zip that unpacks inside scmp_007/: its ZIP64 end is not where "
+                + "its locator says" + CORRUPT_END, failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage());
+            assertFalse(part(uri).exists());
+        }
+    }
+
     @Test
     public void aZipWithoutItsFoldersScenarioIsNoMapAndGoesWithItsRecord() throws Exception {
         String uri = bring(MAP, VaultTest.zip("SCMP_007/SCMP_007.scmap", "map", "SCMP_007/old/SCMP_007_scenario.lua", "deeper"));

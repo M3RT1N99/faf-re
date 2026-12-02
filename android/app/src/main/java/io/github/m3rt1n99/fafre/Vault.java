@@ -58,8 +58,12 @@ final class Vault {
     /** A zip's end of its central directory: its signature and its size without its comment. */
     private static final int END_SIGNATURE = 0x06054b50;
     private static final int END_SIZE = 22;
-    /** ZIP64's end of the central directory, and its locator right before the zip's own end. */
+    /**
+     * ZIP64's end of the central directory and its size without its extensible data, and its locator right before the zip's
+     * own end.
+     */
     private static final int ZIP64_END_SIGNATURE = 0x06064b50;
+    private static final int ZIP64_END_SIZE = 56;
     private static final int ZIP64_LOCATOR_SIGNATURE = 0x07064b50;
     private static final int ZIP64_LOCATOR_SIZE = 20;
     /** An entry's header in the central directory, and its size without its name, extra field and comment. */
@@ -332,13 +336,14 @@ final class Vault {
 
     /**
      * A map zip that the FAF client brings (Inbox's commit), checked before it unpacks: its central directory has
-     * MOST_MAP_ENTRIES entries at most and no link (checkDirectory); it opens as a zip, its names and comments UTF-8
-     * (notUtf8); each of its entries lies inside {@code <folder>/}, in any case, with no absolute path, no "..", no "\",
-     * and no two have one name, and its names make MOST_MAP_ENTRIES folders at most (ZipException: a Zip Slip is a corrupt
-     * file, and so is a zip that says more than any phone holds); and the folder holds its scenario (Missing).
+     * MOST_MAP_ENTRIES entries at most and no link (checkDirectory); it opens as a zip, and ZipFile lists the entries of
+     * that directory; its names and comments are UTF-8 (notUtf8); each of its entries lies inside {@code <folder>/}, in any
+     * case, with no absolute path, no "..", no "\", and no two have one name, and its names make MOST_MAP_ENTRIES folders at
+     * most (ZipException: a Zip Slip is a corrupt file, and so is a zip that says more than any phone holds); and the folder
+     * holds its scenario (Missing).
      */
     static MapZip checkMapZip(File zip, String folder) throws IOException {
-        checkDirectory(zip);
+        int headers = checkDirectory(zip);
         Map<String, Long> sizes = new HashMap<>();
         Folder root = new Folder();
         int folders = 0;
@@ -347,6 +352,12 @@ final class Vault {
         boolean scenario = false;
         // ZipFile decodes the names and the comments as it opens or as it lists them, by its version.
         try (ZipFile file = new ZipFile(zip)) {
+            // What unpacks is what ZipFile lists. One that found the directory otherwise than Java 8's and 17's do
+            // (centralDirectory) would list another directory's entries, which no check read: of another count, CORRUPT.
+            if (file.size() != headers) {
+                throw new ZipException("ZipFile lists " + file.size() + " entries of it, not the " + headers + " of its central "
+                    + "directory");
+            }
             for (Enumeration<? extends ZipEntry> entries = file.entries(); entries.hasMoreElements(); ) {
                 ZipEntry entry = entries.nextElement();
                 String name = entry.getName();
@@ -394,12 +405,12 @@ final class Vault {
     }
 
     /**
-     * {@code zip}'s central directory, header by header from its start to its end, as ZipFile reads it, but before ZipFile,
-     * which holds it whole: ZipException for more than MOST_MAP_ENTRIES entries, for an entry that is a link, which
-     * java.util.zip does not show (its external attributes hold a Unix symbolic link's mode), and where the directory cannot
-     * be read.
+     * {@code zip}'s central directory, where ZipFile finds it (centralDirectory), header by header from its start to its end,
+     * as ZipFile reads it, but before ZipFile, which holds it whole: its entries' count. ZipException for more than
+     * MOST_MAP_ENTRIES entries, for an entry that is a link, which java.util.zip does not show (its external attributes hold
+     * a Unix symbolic link's mode), and where the directory cannot be found or read.
      */
-    private static void checkDirectory(File zip) throws IOException {
+    private static int checkDirectory(File zip) throws IOException {
         try (RandomAccessFile file = new RandomAccessFile(zip, "r")) {
             long[] directory = centralDirectory(file);
             file.seek(directory[0]);
@@ -426,6 +437,7 @@ final class Vault {
                     }
                     at += CENTRAL_SIZE + name.length + more.length;
                 }
+                return entries;
             }
         } catch (EOFException e) {
             throw new ZipException("its central directory ends before its last entry");
@@ -433,42 +445,67 @@ final class Vault {
     }
 
     /**
-     * Where {@code file}'s central directory begins and ends: by its end, or ZIP64's end where that says so, the directory
-     * right before it, as ZipFile reads it.
+     * Where {@code file}'s central directory begins and ends, as ZipFile finds it: right before the zip's last end, whose
+     * comment runs to the zip's last byte, or right before ZIP64's end, where a locator right before the end leads to one
+     * that agrees with the end, as Java 17's ZipFile takes it. ZipException where a ZipFile could find another: past a last
+     * end whose comment does not run to the zip's last byte, ZipFile goes on to an earlier one, unless it finds headers where
+     * the last one says; and Java 8's ZipFile, on which older Androids' is built, takes ZIP64's end where the end leaves it a
+     * value alone, and then whatever its locator leads to.
      */
     private static long[] centralDirectory(RandomAccessFile file) throws IOException {
         long length = file.length();
         int tail = (int) Math.min(length, END_SIZE + 0xFFFF);
-        ByteBuffer end = ByteBuffer.allocate(tail).order(ByteOrder.LITTLE_ENDIAN);
-        file.seek(length - tail);
-        file.readFully(end.array());
-        for (int at = tail - END_SIZE; at >= 0; --at) {
-            // The end's comment runs to the zip's last byte.
-            if (end.getInt(at) != END_SIGNATURE || at + END_SIZE + (end.getShort(at + 20) & 0xFFFF) != tail) {
-                continue;
-            }
-            long position = length - tail + at;
-            long size = end.getInt(at + 12) & 0xFFFFFFFFL;
-            if ((end.getShort(at + 10) & 0xFFFF) == 0xFFFF || size == 0xFFFFFFFFL || end.getInt(at + 16) == -1) {
-                int locator = at - ZIP64_LOCATOR_SIZE;
-                if (locator < 0 || end.getInt(locator) != ZIP64_LOCATOR_SIGNATURE) {
-                    throw new ZipException("its ZIP64 end has no locator");
-                }
-                position = end.getLong(locator + 8);
-                ByteBuffer zip64 = ByteBuffer.allocate(56).order(ByteOrder.LITTLE_ENDIAN);
-                file.seek(position);
-                file.readFully(zip64.array());
-                if (zip64.getInt(0) != ZIP64_END_SIGNATURE) {
-                    throw new ZipException("its ZIP64 end is not where its locator says");
-                }
-                size = zip64.getLong(40);
-            }
-            if (size < 0 || size > position) {
-                throw new ZipException("its central directory does not fit in it");
-            }
-            return new long[] {position - size, position};
+        ByteBuffer end = read(file, length - tail, tail);
+        int at = tail - END_SIZE;
+        while (at >= 0 && end.getInt(at) != END_SIGNATURE) {
+            --at;
         }
-        throw new ZipException("it has no end of its central directory");
+        if (at < 0) {
+            throw new ZipException("it has no end of its central directory");
+        }
+        if (at + END_SIZE + (end.getShort(at + 20) & 0xFFFF) != tail) {
+            throw new ZipException("its end's comment does not run to its last byte");
+        }
+        long position = length - tail + at;
+        int count = end.getShort(at + 10) & 0xFFFF;
+        long size = end.getInt(at + 12) & 0xFFFFFFFFL;
+        long offset = end.getInt(at + 16) & 0xFFFFFFFFL;
+        boolean leftToZip64 = count == 0xFFFF || size == 0xFFFFFFFFL || offset == 0xFFFFFFFFL;
+        ByteBuffer locator = read(file, position - ZIP64_LOCATOR_SIZE, ZIP64_LOCATOR_SIZE);
+        boolean located = locator != null && locator.getInt(0) == ZIP64_LOCATOR_SIGNATURE;
+        long zip64At = located ? locator.getLong(8) : -1;
+        ByteBuffer zip64 = located ? read(file, zip64At, ZIP64_END_SIZE) : null;
+        if (zip64 == null || zip64.getInt(0) != ZIP64_END_SIGNATURE) {
+            if (leftToZip64) {
+                throw new ZipException(located ? "its ZIP64 end is not where its locator says" : "its ZIP64 end has no locator");
+            }
+        } else if ((zip64.getLong(32) == count || count == 0xFFFF) && (zip64.getLong(40) == size || size == 0xFFFFFFFFL)
+                && (zip64.getLong(48) == offset || offset == 0xFFFFFFFFL)) {
+            // Where the end leaves ZIP64's end no value, Java 8's ZipFile reads the directory right before the end.
+            ByteBuffer before = leftToZip64 ? null : read(file, position - size, 4);
+            if (before != null && before.getInt(0) == CENTRAL_SIGNATURE) {
+                throw new ZipException("it has a central directory before its ZIP64 end and another before its end");
+            }
+            position = zip64At;
+            size = zip64.getLong(40);
+        } else if (leftToZip64) {
+            throw new ZipException("its end and its ZIP64 end do not agree");
+        }
+        if (size < 0 || size > position) {
+            throw new ZipException("its central directory does not fit in it");
+        }
+        return new long[] {position - size, position};
+    }
+
+    /** {@code file}'s {@code count} bytes at {@code at}, little-endian; null where they are not all in it. */
+    private static ByteBuffer read(RandomAccessFile file, long at, int count) throws IOException {
+        if (at < 0 || at > file.length() - count) {
+            return null;
+        }
+        ByteBuffer bytes = ByteBuffer.allocate(count).order(ByteOrder.LITTLE_ENDIAN);
+        file.seek(at);
+        file.readFully(bytes.array());
+        return bytes;
     }
 
     private static void collectMapFolders(File dir, List<File> out) {

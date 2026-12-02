@@ -19,12 +19,14 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 import org.junit.After;
@@ -321,7 +323,7 @@ public class VaultTest {
      */
     @Test
     public void aLinkIsFoundInAZip64sCentralDirectoryToo() throws IOException {
-        byte[] zip64 = asZip64(zip("many/many_scenario.lua", "version = 3", "many/lua", "/etc"));
+        byte[] zip64 = asZip64(zip("many/many_scenario.lua", "version = 3", "many/lua", "/etc"), true);
         File plain = write("many.zip", zip64);
         File link = write("link.zip", asLink(zip64, "many/lua"));
 
@@ -389,6 +391,67 @@ public class VaultTest {
         Vault.checkMapZip(atMost, "many");
         assertEquals("its names make more than 10000 folders, far more than a map has",
             assertThrows(ZipException.class, () -> Vault.checkMapZip(more, "many")).getMessage());
+    }
+
+    /**
+     * A map zip whose last end's comment does not run to its last byte is CORRUPT: ZipFile then takes that end where it finds
+     * headers where the end says, as some tools leave bytes after a zip's end, or goes on to an earlier one. Another end, of
+     * an empty directory, in its last entry's comment, whose own comment ran to the zip's last byte, one more than the zip's
+     * own end, hid the zip's entries and their links from the checks, while ZipFile listed them and they unpacked.
+     */
+    @Test
+    public void aMapZipWhoseLastEndsCommentDoesNotRunToItsLastByteIsCorrupt() throws IOException {
+        byte[] plain = zip("many/many_scenario.lua", "version = 3", "many/lua", "/etc");
+        File link = write("link.zip", withEndInComment(asLink(plain, "many/lua"), "many/lua"));
+        File more = write("more.zip", withEndInComment(zip(map("many", 10_001)), "many/e/10000"));
+
+        try (ZipFile all = new ZipFile(more)) {
+            assertEquals(10_001, all.size());
+        }
+        for (File zip : new File[] {link, more}) {
+            assertEquals(zip.getName(), "its end's comment does not run to its last byte",
+                assertThrows(ZipException.class, () -> Vault.checkMapZip(zip, "many")).getMessage());
+        }
+    }
+
+    /**
+     * A map zip whose end leaves its count to ZIP64's end, and whose ZIP64 end says another directory than its end, is
+     * CORRUPT: Java 17's ZipFile reads the directory that its end says, Java 8's the ZIP64 end's. A ZIP64 end of an empty
+     * directory in its last entry's extra field hid its entries and their links from the checks.
+     */
+    @Test
+    public void aMapZipWhoseEndAndZip64EndDoNotAgreeIsCorrupt() throws IOException {
+        byte[] plain = zip("many/many_scenario.lua", "version = 3", "many/lua", "/etc");
+        File link = write("link.zip", withZip64EndInExtra(asLink(plain, "many/lua"), "many/lua"));
+        File more = write("more.zip", withZip64EndInExtra(zip(map("many", 10_001)), "many/e/10000"));
+
+        for (File zip : new File[] {link, more}) {
+            assertEquals(zip.getName(), "its end and its ZIP64 end do not agree",
+                assertThrows(ZipException.class, () -> Vault.checkMapZip(zip, "many")).getMessage());
+        }
+    }
+
+    /**
+     * A ZIP64 end that the zip's end does not call for, whose values its end keeps, as Info-ZIP's zip writes a zip that it
+     * streams, is read as ZipFile reads it: the directory right before the ZIP64 end. A zip that also has a directory's
+     * header right where its end's size says, where Java 8's ZipFile, on which older Androids' is built, reads it, is
+     * CORRUPT.
+     */
+    @Test
+    public void aZip64EndThatTheEndDoesNotCallForIsReadAsZipFileReadsIt() throws IOException {
+        byte[] plain = zip("many/many_scenario.lua", "version = 3", "many/lua", "/etc");
+        File zip64 = write("zip64.zip", asZip64(plain, false));
+        File link = write("link.zip", asZip64(asLink(plain, "many/lua"), false));
+        // Its first entry's name has a header's signature 76 bytes into the directory, the ZIP64 end's and its locator's.
+        File two = write("two.zip", asZip64(zip("many/" + "x".repeat(25) + "PK\u0001\u0002", "", "many/many_scenario.lua",
+            "version = 3"), false));
+
+        assertEquals(new HashSet<>(Arrays.asList("many/many_scenario.lua", "many/lua")),
+            Vault.checkMapZip(zip64, "many").sizes.keySet());
+        assertEquals("its entry many/lua is a link (Zip Slip)",
+            assertThrows(ZipException.class, () -> Vault.checkMapZip(link, "many")).getMessage());
+        assertEquals("it has a central directory before its ZIP64 end and another before its end",
+            assertThrows(ZipException.class, () -> Vault.checkMapZip(two, "many")).getMessage());
     }
 
     private File write(String name, byte[] bytes) throws IOException {
@@ -521,9 +584,10 @@ public class VaultTest {
 
     /**
      * {@code zip}, which has no comment, with ZIP64's end of its central directory and its locator before its own end, whose
-     * fields leave the count, the size and the place of the directory to ZIP64's: as writers that write ZIP64 for any zip.
+     * fields leave the count, the size and the place of the directory to ZIP64's where {@code leftToZip64}, as writers that
+     * write ZIP64 for any zip, and else keep their values, as Info-ZIP's zip writes a zip that it streams.
      */
-    static byte[] asZip64(byte[] zip) {
+    static byte[] asZip64(byte[] zip, boolean leftToZip64) {
         ByteBuffer in = ByteBuffer.wrap(zip).order(ByteOrder.LITTLE_ENDIAN);
         int endAt = zip.length - 22;
         assertEquals(0x06054b50, in.getInt(endAt));
@@ -539,8 +603,73 @@ public class VaultTest {
         // Its locator: the disk with it, where it is, and the disks.
         bytes.putInt(0x07064b50).putInt(0).putLong(endAt).putInt(1);
         // The zip's own end.
-        bytes.putInt(0x06054b50).putShort((short) 0).putShort((short) 0).putShort((short) 0xFFFF).putShort((short) 0xFFFF)
-            .putInt(-1).putInt(-1).putShort((short) 0);
+        short count = (short) (leftToZip64 ? 0xFFFF : entries);
+        bytes.putInt(0x06054b50).putShort((short) 0).putShort((short) 0).putShort(count).putShort(count)
+            .putInt(leftToZip64 ? -1 : (int) size).putInt(leftToZip64 ? -1 : (int) offset).putShort((short) 0);
+        return bytes.array();
+    }
+
+    /**
+     * {@code zip}, which has no comment, with a second end, of an empty directory, as the comment of its last entry
+     * {@code last}'s header in its central directory, whose own comment runs to the zip's last byte: the zip's own end, and a
+     * byte after it, with which ZipFile reads the zip's own end all the same.
+     */
+    static byte[] withEndInComment(byte[] zip, String last) {
+        int endAt = lastHeaderEnd(zip, last);
+        ByteBuffer bytes = ByteBuffer.allocate(zip.length + 22 + 1).order(ByteOrder.LITTLE_ENDIAN);
+        // The second end: no disks, no entries, an empty directory at 0, and its comment's length.
+        bytes.put(zip, 0, endAt).putInt(0x06054b50).putShort((short) 0).putShort((short) 0).putShort((short) 0)
+            .putShort((short) 0).putInt(0).putInt(0).putShort((short) (22 + 1)).put(zip, endAt, 22);
+        bytes.putShort(Header.CENTRAL.of(zip, last) + 32, (short) 22);
+        int end = endAt + 22;
+        bytes.putInt(end + 12, bytes.getInt(end + 12) + 22);
+        return bytes.array();
+    }
+
+    /**
+     * {@code zip}, which has no comment, with ZIP64's end of an empty directory and its locator in an extra block, of an id
+     * that no tool knows, of its last entry {@code last}'s header in its central directory, right before the zip's own end,
+     * which leaves its count to ZIP64's and keeps the directory's size and place.
+     */
+    static byte[] withZip64EndInExtra(byte[] zip, String last) {
+        int endAt = lastHeaderEnd(zip, last);
+        int at = Header.CENTRAL.of(zip, last);
+        assertEquals("no extra field yet", 0, ByteBuffer.wrap(zip).order(ByteOrder.LITTLE_ENDIAN).getShort(at + 30));
+        int block = 4 + 56 + 20;
+        ByteBuffer bytes = ByteBuffer.allocate(zip.length + block).order(ByteOrder.LITTLE_ENDIAN);
+        bytes.put(zip, 0, endAt).putShort((short) 0x6666).putShort((short) (block - 4));
+        int zip64At = bytes.position();
+        bytes.putInt(0x06064b50).putLong(44).putShort((short) 45).putShort((short) 45).putInt(0).putInt(0).putLong(0)
+            .putLong(0).putLong(0).putLong(0);
+        bytes.putInt(0x07064b50).putInt(0).putLong(zip64At).putInt(1).put(zip, endAt, 22);
+        bytes.putShort(at + 30, (short) block);
+        int end = endAt + block;
+        bytes.putShort(end + 8, (short) 0xFFFF).putShort(end + 10, (short) 0xFFFF).putInt(end + 12, bytes.getInt(end + 12) + block);
+        return bytes.array();
+    }
+
+    /** Where {@code zip}'s end begins, which has no comment, and its last entry {@code last}'s header in its directory ends. */
+    private static int lastHeaderEnd(byte[] zip, String last) {
+        int endAt = zip.length - 22;
+        ByteBuffer header = ByteBuffer.wrap(zip).order(ByteOrder.LITTLE_ENDIAN);
+        assertEquals(0x06054b50, header.getInt(endAt));
+        int at = Header.CENTRAL.of(zip, last);
+        assertEquals("its last header", endAt, at + Header.CENTRAL.nameAt + (header.getShort(at + 28) & 0xFFFF)
+            + (header.getShort(at + 30) & 0xFFFF) + (header.getShort(at + 32) & 0xFFFF));
+        return endAt;
+    }
+
+    /**
+     * {@code zip}, which has no comment, with a ZIP64 locator that leads to {@code offset} right before its own end, which
+     * leaves its count to ZIP64's.
+     */
+    static byte[] withZip64Locator(byte[] zip, long offset) {
+        int endAt = zip.length - 22;
+        ByteBuffer bytes = ByteBuffer.allocate(zip.length + 20).order(ByteOrder.LITTLE_ENDIAN);
+        bytes.put(zip, 0, endAt).putInt(0x07064b50).putInt(0).putLong(offset).putInt(1).put(zip, endAt, 22);
+        int end = endAt + 20;
+        assertEquals(0x06054b50, bytes.getInt(end));
+        bytes.putShort(end + 8, (short) 0xFFFF).putShort(end + 10, (short) 0xFFFF);
         return bytes.array();
     }
 
