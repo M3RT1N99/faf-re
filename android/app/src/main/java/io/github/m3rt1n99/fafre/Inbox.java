@@ -236,24 +236,24 @@ final class Inbox {
 
         /**
          * Its zip by the commit's rules (Vault.checkMapZip), the room for it unpacked as its directory says, then unpacked
-         * beside its part, to no more than that room, and its folder into the vault by one rename (Vault.extractMap, as the
-         * game's own downloads), so that a start never sees half of it. Nothing cancels the unpacking: the test app's Cancel
-         * is for its jobs, not for the client's calls.
+         * beside its part, its directory's entries alone, each to no more than its size there, and its folder into the vault
+         * by one rename (Vault.extractMap, as the game's own downloads), so that a start never sees half of it. Nothing
+         * cancels the unpacking: the test app's Cancel is for its jobs, not for the client's calls.
          */
         @Override
         void move(Inbox inbox) throws Failure, IOException {
-            long unpacked;
+            Vault.MapZip zip;
             try {
-                unpacked = Vault.checkMapZip(part, mMap);
+                zip = Vault.checkMapZip(part, mMap);
             } catch (Vault.Missing e) {
                 inbox.remove(this);
                 throw new Failure(Code.NO_MAP, name + ": " + e.getMessage());
             } catch (ZipException e) {
                 throw inbox.corrupt(this, "is no zip that unpacks inside " + mMap + "/: " + e.getMessage());
             }
-            inbox.claim("unpacking " + what(), unpacked);
+            inbox.claim("unpacking " + what(), zip.bytes);
             try {
-                Vault.extractMap(part, Storage.mkdirs(maps()), mMap, unpacked, Cancellation.NONE);
+                Vault.extractMap(part, Storage.mkdirs(maps()), mMap, zip.sizes, Cancellation.NONE);
             } catch (ZipException | Vault.Missing e) {
                 // Its entries' own headers, or their data, are not what its directory says.
                 throw inbox.corrupt(this, "does not unpack as its directory says: " + e.getMessage());

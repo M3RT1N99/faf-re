@@ -17,9 +17,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -35,7 +40,8 @@ import java.util.zip.ZipInputStream;
  * beside them in downloads/, out of the vaults and the cache, which a folder joins whole and an
  * older one of its name leaves whole (place): a process that ends meanwhile, or a Cancel, leaves no
  * half of one where the game or the next fetch would take it for whole. A map zip that the FAF client
- * brings (Inbox) unpacks so too, beside its part in the inbox, once the commit's checks passed (checkMapZip).
+ * brings (Inbox) unpacks so too, beside its part in the inbox, once the commit's checks passed (checkMapZip),
+ * and only as its directory says.
  */
 final class Vault {
     /** FAF has no such map or mod: its file holds none of the name or uid asked for. */
@@ -120,7 +126,7 @@ final class Vault {
         log.step("Downloading map " + folder);
         downloads.download(Http.MAP_URL + Http.quote(folder) + ".zip", zip, progress);
         try {
-            return extractMap(zip, maps, folder, Long.MAX_VALUE, Cancellation::check);
+            return extractMap(zip, maps, folder, null, Cancellation::check);
         } finally {
             zip.delete();
         }
@@ -146,7 +152,7 @@ final class Vault {
         File raw = unpacked(zip);
         try {
             Storage.deleteTree(raw);
-            unzip(zip, raw, Long.MAX_VALUE, Cancellation::check);
+            unzip(zip, raw, null, Cancellation::check);
             File found = findModInfo(raw);
             if (found == null) {
                 throw new Missing(file + " holds no mod_info.lua");
@@ -201,7 +207,7 @@ final class Vault {
         File raw = unpacked(zip);
         try {
             Storage.deleteTree(raw);
-            unzip(zip, raw, Long.MAX_VALUE, Cancellation::check);
+            unzip(zip, raw, null, Cancellation::check);
             if (findModInfo(raw) == null) {
                 throw new IOException(tag + ".zip holds no mod_info.lua");
             }
@@ -242,13 +248,14 @@ final class Vault {
     /**
      * The map zip's folder that holds the scenario file, as {@code maps/<folder>} (common.py
      * extract_map): the names may differ in case alone, and the folder need not be at the top.
-     * {@code most}: the bytes its files may unpack to (unzip); {@code stop}: what stops the unpacking.
+     * {@code sizes}: what of it unpacks (unzip); {@code stop}: what stops the unpacking.
      */
-    static File extractMap(File zip, File mapsDir, String folder, long most, Cancellation.Check stop) throws IOException {
+    static File extractMap(File zip, File mapsDir, String folder, Map<String, Long> sizes, Cancellation.Check stop)
+            throws IOException {
         File raw = unpacked(zip);
         try {
             Storage.deleteTree(raw);
-            unzip(zip, raw, most, stop);
+            unzip(zip, raw, sizes, stop);
             List<File> found = new ArrayList<>();
             collectMapFolders(raw, found);
             List<File> named = new ArrayList<>();
@@ -285,14 +292,28 @@ final class Vault {
         return name.toLowerCase(Locale.ROOT).endsWith("_scenario.lua");
     }
 
+    /** A map zip that the commit's checks passed (checkMapZip): what its unpacking may write, and the room that takes. */
+    static final class MapZip {
+        /** Its entries' bytes unpacked, as its directory says them, by their exact names: all that its unpacking writes (unzip). */
+        final Map<String, Long> sizes;
+        /** Its bytes unpacked in all, as its directory says them: the room that its unpacking takes. */
+        final long bytes;
+
+        private MapZip(Map<String, Long> sizes, long bytes) {
+            this.sizes = Collections.unmodifiableMap(sizes);
+            this.bytes = bytes;
+        }
+    }
+
     /**
      * A map zip that the FAF client brings (Inbox's commit), checked before it unpacks: it opens as a zip, its names and
      * comments UTF-8 (notUtf8), each of its entries lies inside {@code <folder>/}, in any case, with no absolute path, no
-     * "..", no "\" and no link (ZipException: a Zip Slip is a corrupt file), and the folder holds its scenario (Missing). Its
-     * bytes unpacked, as its directory says them: what its unpacking may write (unzip).
+     * "..", no "\" and no link, and no two have one name (ZipException: a Zip Slip is a corrupt file), and the folder holds
+     * its scenario (Missing).
      */
-    static long checkMapZip(File zip, String folder) throws IOException {
-        long unpacked = 0;
+    static MapZip checkMapZip(File zip, String folder) throws IOException {
+        Map<String, Long> sizes = new HashMap<>();
+        long bytes = 0;
         boolean scenario = false;
         // ZipFile decodes the names and the comments as it opens or as it lists them, by its version.
         try (ZipFile file = new ZipFile(zip)) {
@@ -303,8 +324,13 @@ final class Vault {
                 if (path.size() < 2 || !path.get(0).equalsIgnoreCase(folder) || path.contains("..") || name.indexOf('\\') >= 0) {
                     throw new ZipException("its entry " + name + " is not inside " + folder + "/ (Zip Slip)");
                 }
+                long size = Math.max(0, entry.getSize());
+                // The unpacking holds each entry to its own size, which it finds by the name.
+                if (sizes.put(name, size) != null) {
+                    throw new ZipException("its entry " + name + " is in it twice");
+                }
+                bytes += size;
                 scenario |= path.size() == 2 && !entry.isDirectory() && isScenario(path.get(1));
-                unpacked += Math.max(0, entry.getSize());
             }
         } catch (IllegalArgumentException e) {
             throw notUtf8(e);
@@ -316,7 +342,7 @@ final class Vault {
         if (!scenario) {
             throw new Missing("its folder " + folder + "/ holds no scenario file");
         }
-        return unpacked;
+        return new MapZip(sizes, bytes);
     }
 
     /**
@@ -424,32 +450,48 @@ final class Vault {
     }
 
     /**
-     * {@code zip}'s files into {@code dest}, none outside it, its names UTF-8 and no more than {@code most} bytes of them, as
-     * a claim of the room counted them (ZipException); {@code stop}: what stops it.
+     * {@code zip}'s files into {@code dest}, none outside it and its names UTF-8 (ZipException). {@code sizes}: for a map zip
+     * that the commit's checks passed (checkMapZip), its entries' bytes by their exact names, which are all that it unpacks,
+     * each once and to no more than its bytes, as the claim of the room counted them (ZipException); null for any entry of any
+     * size, as the game's own downloads unpack FAF's files. {@code stop}: what stops it.
      */
-    static void unzip(File zip, File dest, long most, Cancellation.Check stop) throws IOException {
+    static void unzip(File zip, File dest, Map<String, Long> sizes, Cancellation.Check stop) throws IOException {
         String root = dest.getCanonicalPath() + File.separator;
         byte[] buffer = new byte[1 << 16];
-        long left = most;
+        Set<String> unpacked = new HashSet<>();
         try (ZipInputStream in = new ZipInputStream(new FileInputStream(zip))) {
             ZipEntry entry;
             while ((entry = next(in)) != null) {
-                File target = new File(dest, entry.getName());
+                String name = entry.getName();
+                long most = Long.MAX_VALUE;
+                if (sizes != null) {
+                    // The name in the entry's own header: the checks saw the directory's.
+                    Long size = sizes.get(name);
+                    if (size == null) {
+                        throw new ZipException("its entry " + name + " is not in its central directory");
+                    }
+                    if (!unpacked.add(name)) {
+                        throw new ZipException("its entry " + name + " comes twice");
+                    }
+                    most = size;
+                }
+                File target = new File(dest, name);
                 if (!target.getCanonicalPath().startsWith(root)) {
-                    throw new ZipException("zip entry outside its folder: " + entry.getName());
+                    throw new ZipException("zip entry outside its folder: " + name);
                 }
                 if (entry.isDirectory()) {
                     Storage.mkdirs(target);
                     continue;
                 }
                 Storage.mkdirs(target.getParentFile());
+                long left = most;
                 try (OutputStream out = new FileOutputStream(target)) {
                     int read;
                     while ((read = in.read(buffer)) > 0) {
                         // ZipInputStream holds an entry's data to its sizes only once it has read it whole, and to a data
-                        // descriptor's, which need not be the sizes that the claim counted.
+                        // descriptor's, which need not be the size that the claim counted.
                         if (read > left) {
-                            throw new ZipException("it unpacks to more than " + most + " bytes");
+                            throw new ZipException("its entry " + name + " unpacks to more than its " + most + " bytes");
                         }
                         left -= read;
                         out.write(buffer, 0, read);

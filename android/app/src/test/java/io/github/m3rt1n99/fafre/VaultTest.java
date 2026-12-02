@@ -334,15 +334,16 @@ public class VaultTest {
         File plain = write("many.zip", bytes.toByteArray());
         File link = write("link.zip", asLink(bytes.toByteArray(), "many/65534"));
 
-        assertEquals("its bytes unpacked", 11, Vault.checkMapZip(plain, "many"));
+        assertEquals("its bytes unpacked", 11, Vault.checkMapZip(plain, "many").bytes);
         ZipException found = assertThrows(ZipException.class, () -> Vault.checkMapZip(link, "many"));
         assertEquals("its entry many/65534 is a link (Zip Slip)", found.getMessage());
     }
 
     /**
-     * An unpacking writes no more than the bytes it may, as a claim of the room counted them, whatever its data inflate to:
-     * ZipInputStream holds an entry's data to its sizes only once it has read it whole, and to a data descriptor's, which a
-     * zip bomb's central directory need not repeat.
+     * An unpacking of a checked map zip writes no more than each entry's bytes in its directory, as a claim of the room
+     * counted them, whatever its data inflate to: ZipInputStream holds an entry's data to its sizes only once it has read it
+     * whole, and to a data descriptor's, which a zip bomb's central directory need not repeat. The game's own downloads
+     * unpack any entry whole.
      */
     @Test
     public void anUnpackingWritesNoMoreThanItMay() throws IOException {
@@ -350,17 +351,18 @@ public class VaultTest {
         File zip = write("map.zip", withSize(zip("map/map_scenario.lua", "version = 3", scmap, "x".repeat(1 << 20)), scmap, 1000));
         File dest = new File(folder.getRoot(), "unpacked");
 
-        ZipException more = assertThrows(ZipException.class, () -> Vault.unzip(zip, dest, 1011, Cancellation.NONE));
+        ZipException more = assertThrows(ZipException.class,
+            () -> Vault.unzip(zip, dest, Vault.checkMapZip(zip, "map").sizes, Cancellation.NONE));
 
-        assertEquals("it unpacks to more than 1011 bytes", more.getMessage());
+        assertEquals("its entry map/map.scmap unpacks to more than its 1000 bytes", more.getMessage());
         long written;
         try (Stream<Path> files = Files.walk(dest.toPath())) {
             written = files.filter(Files::isRegularFile).mapToLong(file -> file.toFile().length()).sum();
         }
         assertTrue(written + " bytes written", written <= 1011);
         File whole = new File(folder.getRoot(), "whole");
-        Vault.unzip(zip, whole, 11 + (1 << 20), Cancellation.NONE);
-        assertEquals("as many as it may", 1 << 20, new File(whole, scmap).length());
+        Vault.unzip(zip, whole, null, Cancellation.NONE);
+        assertEquals("whole", 1 << 20, new File(whole, scmap).length());
     }
 
     private File write(String name, byte[] bytes) throws IOException {
@@ -414,9 +416,40 @@ public class VaultTest {
      * directory's header names it as before.
      */
     static byte[] withLocalName(byte[] zip, String name, byte[] local) {
+        return withName(zip, Header.LOCAL, name, local);
+    }
+
+    /** {@code zip} with its entry {@code name}'s header in its central directory naming it {@code central}, of as many bytes. */
+    static byte[] withCentralName(byte[] zip, String name, byte[] central) {
+        return withName(zip, Header.CENTRAL, name, central);
+    }
+
+    private static byte[] withName(byte[] zip, Header header, String name, byte[] other) {
         byte[] bytes = zip.clone();
-        assertEquals(name.getBytes(StandardCharsets.UTF_8).length, local.length);
-        System.arraycopy(local, 0, bytes, Header.LOCAL.of(bytes, name) + Header.LOCAL.nameAt, local.length);
+        assertEquals(name.getBytes(StandardCharsets.UTF_8).length, other.length);
+        System.arraycopy(other, 0, bytes, header.of(bytes, name) + header.nameAt, other.length);
+        return bytes;
+    }
+
+    /**
+     * {@code zip}, which has no comment, without its entry {@code name}'s header in its central directory: the entry's own
+     * header and data stay where they are, between the others'.
+     */
+    static byte[] withoutCentral(byte[] zip, String name) {
+        int at = Header.CENTRAL.of(zip, name);
+        ByteBuffer header = ByteBuffer.wrap(zip).order(ByteOrder.LITTLE_ENDIAN);
+        int length = Header.CENTRAL.nameAt + (header.getShort(at + 28) & 0xFFFF) + (header.getShort(at + 30) & 0xFFFF)
+            + (header.getShort(at + 32) & 0xFFFF);
+        byte[] bytes = new byte[zip.length - length];
+        System.arraycopy(zip, 0, bytes, 0, at);
+        System.arraycopy(zip, at + length, bytes, at, bytes.length - at);
+        // Its end: an entry fewer on its disk and in all, and a directory shorter by the header.
+        ByteBuffer end = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        int endAt = bytes.length - 22;
+        assertEquals(0x06054b50, end.getInt(endAt));
+        end.putShort(endAt + 8, (short) (end.getShort(endAt + 8) - 1));
+        end.putShort(endAt + 10, (short) (end.getShort(endAt + 10) - 1));
+        end.putInt(endAt + 12, end.getInt(endAt + 12) - length);
         return bytes;
     }
 

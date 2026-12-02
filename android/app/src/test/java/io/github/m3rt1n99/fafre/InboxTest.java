@@ -638,6 +638,69 @@ public class InboxTest {
         assertEquals(Collections.emptyList(), list(vaultMaps()));
     }
 
+    /**
+     * The checks read the names in the zip's central directory, the unpacking those of each entry's own header: an entry whose
+     * own header names one that the directory does not, by its exact name, is CORRUPT, before it is written, so that the
+     * checks' rules hold for what unpacks.
+     */
+    @Test
+    public void anEntryWhoseOwnHeaderNamesOneItsDirectoryDoesNotIsCorrupt() throws Exception {
+        String decal = "SCMP_007/env/x.dds";
+        byte[] plain = VaultTest.zip("SCMP_007/SCMP_007_scenario.lua", "version = 3", decal, "decal");
+        for (String local : new String[] {"SCMP_007/env/y.dds", "scmp_007/env/x.dds", "SCMP_007/../xx.dds", "OTHER_07/env/x.dds",
+            "SCMP_007\\env\\x.dds", "/SCMP_07/env/x.dds"}) {
+            bring(MAP, VaultTest.withLocalName(plain, decal, local.getBytes(StandardCharsets.UTF_8)));
+
+            assertEquals(local, "maps/scmp_007.zip does not unpack as its directory says: its entry " + local + " is not in its "
+                + "central directory" + CORRUPT_END, failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage());
+        }
+        assertEquals(Collections.emptyList(), list(vaultMaps()));
+        assertEquals("the record alone", Collections.singletonList("record.json"), list(new File(inboxMaps(), "scmp_007")));
+        bring(MAP, plain);
+        assertFalse(commit(MAP));
+    }
+
+    /**
+     * An entry that the zip's central directory does not list at all, its own header between the others', is CORRUPT: no check
+     * saw its name, here outside the map's folder, and its data, none here, are no bytes that the directory says.
+     */
+    @Test
+    public void anEntryThatItsDirectoryDoesNotListIsCorrupt() throws Exception {
+        String hidden = "OTHER/hidden.lua";
+        bring(MAP, VaultTest.withoutCentral(VaultTest.zip("SCMP_007/SCMP_007_scenario.lua", "version = 3", hidden, ""), hidden));
+
+        assertEquals("maps/scmp_007.zip does not unpack as its directory says: its entry " + hidden + " is not in its central "
+            + "directory" + CORRUPT_END, failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage());
+        assertEquals(Collections.emptyList(), list(vaultMaps()));
+    }
+
+    /** A name twice in the zip's central directory is CORRUPT: the unpacking could not tell which of its sizes is whose. */
+    @Test
+    public void aNameTwiceInItsDirectoryIsCorrupt() throws Exception {
+        String a = "SCMP_007/a.lua";
+        String b = "SCMP_007/b.lua";
+        byte[] aAsB = a.getBytes(StandardCharsets.UTF_8);
+        byte[] plain = VaultTest.zip("SCMP_007/SCMP_007_scenario.lua", "version = 3", a, "a", b, "b");
+        bring(MAP, VaultTest.withCentralName(VaultTest.withLocalName(plain, b, aAsB), b, aAsB));
+
+        assertEquals("maps/scmp_007.zip is no zip that unpacks inside scmp_007/: its entry " + a + " is in it twice"
+            + CORRUPT_END, failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage());
+        assertEquals(Collections.emptyList(), list(vaultMaps()));
+    }
+
+    /** A name twice in the entries' own headers, which the central directory lists once, is CORRUPT. */
+    @Test
+    public void aNameTwiceInTheEntriesOwnHeadersIsCorrupt() throws Exception {
+        String a = "SCMP_007/a.lua";
+        String b = "SCMP_007/b.lua";
+        byte[] plain = VaultTest.zip("SCMP_007/SCMP_007_scenario.lua", "version = 3", a, "a", b, "b");
+        bring(MAP, VaultTest.withLocalName(plain, b, a.getBytes(StandardCharsets.UTF_8)));
+
+        assertEquals("maps/scmp_007.zip does not unpack as its directory says: its entry " + a + " comes twice" + CORRUPT_END,
+            failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage());
+        assertEquals(Collections.emptyList(), list(vaultMaps()));
+    }
+
     @Test
     public void aZipWithoutItsFoldersScenarioIsNoMapAndGoesWithItsRecord() throws Exception {
         String uri = bring(MAP, VaultTest.zip("SCMP_007/SCMP_007.scmap", "map", "SCMP_007/old/SCMP_007_scenario.lua", "deeper"));
@@ -678,12 +741,28 @@ public class InboxTest {
             "x".repeat(1 << 20)), scmap, 1000);
         String uri = bring(MAP, bomb);
 
-        assertEquals("maps/scmp_007.zip does not unpack as its directory says: it unpacks to more than 1011 bytes"
-            + CORRUPT_END, failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage());
+        assertEquals("maps/scmp_007.zip does not unpack as its directory says: its entry " + scmap + " unpacks to more than "
+            + "its 1000 bytes" + CORRUPT_END, failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage());
 
         assertEquals("its size, then the 1011 bytes its directory says", Arrays.asList(bomb.length + SPARE, 1011 + SPARE),
             mRoom.claims);
         assertFalse(part(uri).exists());
+        assertEquals(Collections.emptyList(), list(vaultMaps()));
+    }
+
+    /**
+     * Each entry unpacks to no more than its own size in the directory, as the claim of the room counts it: a zip whose data
+     * are the bytes its directory says in all, but one entry's those of another, is CORRUPT.
+     */
+    @Test
+    public void anEntryUnpacksToNoMoreThanItsOwnSize() throws Exception {
+        String small = "SCMP_007/small.dds";
+        String big = "SCMP_007/big.dds";
+        byte[] zip = VaultTest.zip("SCMP_007/SCMP_007_scenario.lua", "version = 3", small, "x".repeat(1 << 20), big, "x".repeat(10));
+        bring(MAP, VaultTest.withSize(VaultTest.withSize(zip, small, 10), big, 1 << 20));
+
+        assertEquals("maps/scmp_007.zip does not unpack as its directory says: its entry " + small + " unpacks to more than its "
+            + "10 bytes" + CORRUPT_END, failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage());
         assertEquals(Collections.emptyList(), list(vaultMaps()));
     }
 

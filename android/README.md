@@ -728,25 +728,26 @@ Groups and names are compared in any case, by the client and by the app.
   zip, must open as a zip (`CORRUPT`), which finds a cut-off file or an error page, and without an MD5 that is all: a
   changed byte within passes, as in this app's own downloads; the init file is UTF-8, with the one place where this app
   sets the vault (`INIT_FILE`); every entry of a map's zip has its name and comment in UTF-8, not in an older Windows
-  tool's code page, and lies inside `<folder>/`, in any case, with no absolute path, no `..`, no `\` and no link
-  (`CORRUPT`: a Zip Slip is a corrupt file), and its folder holds its scenario (`NO_MAP`), a mod's zip a mod of that
-  uid (`NO_MOD`), and either one unpacked, by its directory's sizes, fits in the room (`NO_ROOM`). A part that `CORRUPT`
-  turns down is deleted, while its record and URI stay: the client writes it again from 0 (`"wt"`) and commits again;
-  the app sets no limit, and the client tries once more, then reports the failure. One that `INIT_FILE`, `NO_MAP` or
-  `NO_MOD` turns down is deleted with its record: its URI fails to open until a new `files_begin`. After `SHORT`,
-  `NO_ROOM` or `BUSY` the part stays for the next commit. Then the move: a package into its version's `gamedata`, under
-  the version's lock (`BUSY` after 2 s), into a folder of an older packing emptied first, and its MD5 into the version's
-  manifest; the init file stays in the inbox for `files_finish`; a map's or mod's zip unpacks beside its part, to no
-  more than its directory's sizes (`CORRUPT` for data that unpack to more, as a zip bomb's), and its folder joins the
-  vault whole. The answer: no `failure`, and `already_ready` (boolean) true when the entry was ready before the commit,
-  as when another download got there first: the entry's version is ready, or its map or mod on the
-  phone, and the entry's inbox is gone. Or `failure`: `SHORT`, `CORRUPT`, `INIT_FILE`, `NO_MAP`, `NO_MOD`, `NO_ROOM`,
-  `BUSY`, `NO_BEGIN`, `ARGUMENTS`, `STORAGE`. A commit is safe to repeat, as after an answer that was lost: before any
-  check, an entry already in its place (one of a ready version, a package whole in its version's `gamedata`, the init
-  file checked in the inbox, a map in the vault or the SCFA import, as `map_ready` counts it, a mod in the vault)
-  answers no `failure`, and one that has no record and is not in its place `NO_BEGIN`: the client begins again, which
-  starts that part at offset 0. One entry's begins, commits and drops run one at a time: a second commit of it waits
-  for the first, and finds it in its place.
+  tool's code page, and lies inside `<folder>/`, in any case, with no absolute path, no `..`, no `\` and no link, and no
+  two have one name (`CORRUPT`: a Zip Slip is a corrupt file), and its folder holds its scenario (`NO_MAP`), a mod's zip
+  a mod of that uid (`NO_MOD`), and either one unpacked, by its directory's sizes, fits in the room (`NO_ROOM`). A part
+  that `CORRUPT` turns down is deleted, while its record and URI stay: the client writes it again from 0 (`"wt"`) and
+  commits again; the app sets no limit, and the client tries once more, then reports the failure. One that `INIT_FILE`,
+  `NO_MAP` or `NO_MOD` turns down is deleted with its record: its URI fails to open until a new `files_begin`. After
+  `SHORT`, `NO_ROOM` or `BUSY` the part stays for the next commit. Then the move: a package into its version's
+  `gamedata`, under the version's lock (`BUSY` after 2 s), into a folder of an older packing emptied first, and its MD5
+  into the version's manifest; the init file stays in the inbox for `files_finish`; a map's or mod's zip unpacks beside
+  its part, and its folder joins the vault whole. The unpacking writes the entries of the zip's directory alone, each
+  once, under the exact name that the checks passed, and to no more than its size there (`CORRUPT` for an entry whose
+  own header names another or comes twice, and for data that unpack to more, as a zip bomb's). The answer: no `failure`,
+  and `already_ready` (boolean) true when the entry was ready before the commit, as when another download got there
+  first: the entry's version is ready, or its map or mod on the phone, and the entry's inbox is gone. Or `failure`:
+  `SHORT`, `CORRUPT`, `INIT_FILE`, `NO_MAP`, `NO_MOD`, `NO_ROOM`, `BUSY`, `NO_BEGIN`, `ARGUMENTS`, `STORAGE`. A commit
+  is safe to repeat, as after an answer that was lost: before any check, an entry already in its place (one of a ready
+  version, a package whole in its version's `gamedata`, the init file checked in the inbox, a map in the vault or the
+  SCFA import, as `map_ready` counts it, a mod in the vault) answers no `failure`, and one that has no record and is not
+  in its place `NO_BEGIN`: the client begins again, which starts that part at offset 0. One entry's begins, commits and
+  drops run one at a time: a second commit of it waits for the first, and finds it in its place.
 - **`files_finish`**, with `version` (int) and the optional `not_published` (String[], none when absent: the entries of
   `version_missing` of which the client's source has none for the version), under the version's lock: `lua`, `units` and
   the init file must be there, and every other package whole or not published, else `INCOMPLETE`, with `missing`
