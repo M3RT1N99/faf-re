@@ -237,8 +237,9 @@ final class Inbox {
 
         /**
          * Its zip by the commit's rules (Vault.checkMapZip), the room for it unpacked as the volume takes its entries, then
-         * unpacked beside its part, its directory's entries alone, each to no more than its size there, and its folder into
-         * the vault by one rename (Vault.extractMap, as the game's own downloads), so that a start never sees half of it.
+         * unpacked beside its part, its directory's entries, all of them and no others, each to no more than its size there,
+         * and its folder into the vault by one rename (Vault.extractMap, as the game's own downloads), so that a start never
+         * sees half of it.
          * Nothing cancels the unpacking: the test app's Cancel is for its jobs, not for the client's calls.
          */
         @Override

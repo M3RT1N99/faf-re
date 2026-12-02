@@ -21,6 +21,7 @@ import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -313,7 +314,10 @@ final class Vault {
 
     /** A map zip that the commit's checks passed (checkMapZip): what its unpacking may write, and the room that takes. */
     static final class MapZip {
-        /** Its entries' bytes unpacked, as its directory says them, by their exact names: all that its unpacking writes. */
+        /**
+         * Its entries' bytes unpacked, as its directory says them, by their exact names in its directory's order: what its
+         * unpacking writes, all of it.
+         */
         final Map<String, Long> sizes;
         /**
          * The room that its unpacking takes on the volume, in bytes, in blocks of BLOCK_BYTES: each file its bytes in whole
@@ -344,7 +348,7 @@ final class Vault {
      */
     static MapZip checkMapZip(File zip, String folder) throws IOException {
         int headers = checkDirectory(zip);
-        Map<String, Long> sizes = new HashMap<>();
+        Map<String, Long> sizes = new LinkedHashMap<>();
         Folder root = new Folder();
         int folders = 0;
         // The folder that it unpacks into.
@@ -542,9 +546,9 @@ final class Vault {
 
     /**
      * {@code zip}'s files into {@code dest}, none outside it and its names UTF-8 (ZipException). {@code sizes}: for a map zip
-     * that the commit's checks passed (checkMapZip), its entries' bytes by their exact names, which are all that it unpacks,
-     * each once and to no more than its bytes, as the claim of the room counted them (ZipException); null for any entry of any
-     * size, as the game's own downloads unpack FAF's files. {@code stop}: what stops it.
+     * that the commit's checks passed (checkMapZip), its entries' bytes by their exact names, which it unpacks, all of them
+     * and no others, each once and to no more than its bytes, as the claim of the room counted them (ZipException); null for
+     * any entry of any size, as the game's own downloads unpack FAF's files. {@code stop}: what stops it.
      */
     static void unzip(File zip, File dest, Map<String, Long> sizes, Cancellation.Check stop) throws IOException {
         String root = dest.getCanonicalPath() + File.separator;
@@ -589,6 +593,14 @@ final class Vault {
                         // A big map unpacks for seconds after its download's last byte.
                         stop.check();
                     }
+                }
+            }
+        }
+        // ZipInputStream takes an own header that it cannot read, as a damaged download leaves it, for the entries' end.
+        if (sizes != null) {
+            for (String name : sizes.keySet()) {
+                if (!unpacked.contains(name)) {
+                    throw new ZipException("its entries' own headers end before its entry " + name);
                 }
             }
         }

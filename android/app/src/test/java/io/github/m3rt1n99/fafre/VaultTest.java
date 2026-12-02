@@ -673,6 +673,13 @@ public class VaultTest {
         return bytes.array();
     }
 
+    /** {@code zip} with a bit of its entry {@code name}'s own header's signature flipped, as a damaged download has it. */
+    static byte[] withDamagedLocalHeader(byte[] zip, String name) {
+        byte[] bytes = zip.clone();
+        bytes[Header.LOCAL.of(bytes, name)] ^= 1;
+        return bytes;
+    }
+
     /** An entry's headers in a zip: its own, before its data, and its central directory's. */
     private enum Header {
         LOCAL(0x04034b50, 26, 30),

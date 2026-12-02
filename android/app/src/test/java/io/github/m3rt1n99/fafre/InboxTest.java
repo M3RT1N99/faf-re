@@ -705,6 +705,28 @@ public class InboxTest {
     }
 
     /**
+     * Each entry of the zip's central directory unpacks: ZipInputStream takes an own header that it cannot read, as a damaged
+     * download leaves it, for the end of the entries, so that a map lacked what its directory has after it, its .scmap, or
+     * its scenario, where the folder with another's took the map's place.
+     */
+    @Test
+    public void anEntryOfItsDirectoryThatDoesNotUnpackIsCorrupt() throws Exception {
+        String scenario = "SCMP_007/SCMP_007_scenario.lua";
+        String scmap = "SCMP_007/SCMP_007.scmap";
+        bring(MAP, VaultTest.withDamagedLocalHeader(VaultTest.zip(scenario, "version = 3", scmap, "x".repeat(3000)), scmap));
+
+        assertEquals("maps/scmp_007.zip does not unpack as its directory says: its entries' own headers end before its entry "
+            + scmap + CORRUPT_END, failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage());
+        assertEquals(Collections.emptyList(), list(vaultMaps()));
+
+        bring(MAP, VaultTest.withDamagedLocalHeader(VaultTest.zip("SCMP_007/old/OLD_scenario.lua", "version = 3", scenario,
+            "version = 3", scmap, "map"), scenario));
+        assertEquals("maps/scmp_007.zip does not unpack as its directory says: its entries' own headers end before its entry "
+            + scenario + CORRUPT_END, failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage());
+        assertEquals(Collections.emptyList(), list(vaultMaps()));
+    }
+
+    /**
      * A ZIP64 locator that leads out of the zip, where its end leaves its count to ZIP64's, is CORRUPT, as any zip whose
      * directory is not found: the phone's storage did not fail, and the part does not stay for a commit that fails alike.
      */
