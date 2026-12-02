@@ -13,6 +13,8 @@ import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.Channels;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -386,7 +388,8 @@ final class Vault {
                     throw new ZipException("its entry " + name + " is not inside " + folder + "/ (Zip Slip)");
                 }
                 long size = Math.max(0, entry.getSize());
-                // The unpacking holds each entry to its own size, which it finds by the name.
+                // The unpacking holds each entry to its own size, which it finds by the name. Android's ZipFile refuses a
+                // name twice itself, as it opens the zip.
                 if (sizes.put(name, size) != null) {
                     throw new ZipException("its entry " + name + " is in it twice");
                 }
@@ -428,8 +431,9 @@ final class Vault {
      * {@code zip}'s central directory, where ZipFile finds it (centralDirectory), header by header from its start to its end,
      * as ZipFile reads it, but before ZipFile, which holds it whole: its entries' count. ZipException for a directory of more
      * than MOST_DIRECTORY_BYTES, for more than MOST_MAP_ENTRIES entries, for a name of more than MOST_NAME_BYTES or with a
-     * file or folder name of more than MOST_PART_BYTES, for an entry that is a link, which java.util.zip does not show (its
-     * external attributes hold a Unix symbolic link's mode), and where the directory cannot be found or read.
+     * file or folder name of more than MOST_PART_BYTES, for a name or a comment that is not UTF-8 (notUtf8), which Java 17's
+     * ZipFile refuses and Android's takes with those bytes replaced, for an entry that is a link, which java.util.zip does
+     * not show (its external attributes hold a Unix symbolic link's mode), and where the directory cannot be found or read.
      */
     private static int checkDirectory(File zip) throws IOException {
         try (RandomAccessFile file = new RandomAccessFile(zip, "r")) {
@@ -442,6 +446,7 @@ final class Vault {
             // The channel's position is the file's; closing the stream closes the file.
             try (DataInputStream in = new DataInputStream(new BufferedInputStream(Channels.newInputStream(file.getChannel())))) {
                 ByteBuffer header = ByteBuffer.allocate(CENTRAL_SIZE).order(ByteOrder.LITTLE_ENDIAN);
+                CharsetDecoder utf8 = StandardCharsets.UTF_8.newDecoder();
                 // By the directory's end, not by the count that the zip's end says, which ZipFile does not take either.
                 int entries = 0;
                 for (long at = directory[0]; at + CENTRAL_SIZE <= directory[1]; ++entries) {
@@ -462,8 +467,11 @@ final class Vault {
                         throw new ZipException("its entry " + head(name) + " has a file or folder name of more than "
                             + MOST_PART_BYTES + " bytes, more than a volume takes");
                     }
-                    byte[] more = new byte[(header.getShort(30) & 0xFFFF) + (header.getShort(32) & 0xFFFF)];
+                    int comment = header.getShort(32) & 0xFFFF;
+                    byte[] more = new byte[(header.getShort(30) & 0xFFFF) + comment];
                     in.readFully(more);
+                    requireUtf8(utf8, name, 0, name.length);
+                    requireUtf8(utf8, more, more.length - comment, comment);
                     boolean unix = (header.getShort(4) & 0xFFFF) >>> 8 == MADE_BY_UNIX;
                     if (unix && (header.getInt(38) >>> 16 & MODE_TYPE) == MODE_LINK) {
                         throw new ZipException("its entry " + new String(name, StandardCharsets.UTF_8) + " is a link (Zip Slip)");
@@ -474,6 +482,15 @@ final class Vault {
             }
         } catch (EOFException e) {
             throw new ZipException("its central directory ends before its last entry");
+        }
+    }
+
+    /** Refuses {@code count} bytes of {@code bytes} at {@code at} that are not UTF-8 (notUtf8). */
+    private static void requireUtf8(CharsetDecoder utf8, byte[] bytes, int at, int count) throws ZipException {
+        try {
+            utf8.decode(ByteBuffer.wrap(bytes, at, count));
+        } catch (CharacterCodingException e) {
+            throw notUtf8(e);
         }
     }
 
@@ -665,7 +682,7 @@ final class Vault {
      * not UTF-8, as older tools on Windows write them in their code page without ZIP's UTF-8 flag, which java.util.zip reads
      * as UTF-8 all the same (ScfaZip.next).
      */
-    private static ZipException notUtf8(IllegalArgumentException cause) {
+    private static ZipException notUtf8(Exception cause) {
         ZipException e = new ZipException("an entry's name or comment is not UTF-8, as older tools on Windows write them");
         e.initCause(cause);
         return e;

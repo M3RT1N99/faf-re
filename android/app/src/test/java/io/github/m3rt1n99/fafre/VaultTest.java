@@ -12,6 +12,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -495,6 +496,25 @@ public class VaultTest {
             + "more than a volume takes", assertThrows(ZipException.class, () -> Vault.checkMapZip(file, "many")).getMessage());
         assertEquals("its entry many/" + "b".repeat(27) + "... has a file or folder name of more than 255 bytes, more than a "
             + "volume takes", assertThrows(ZipException.class, () -> Vault.checkMapZip(folder, "many")).getMessage());
+    }
+
+    /**
+     * A map zip's names and comments are UTF-8, which the checks read in its directory themselves: Java 17's ZipFile refuses
+     * others, but Android's takes them with those bytes replaced, and the map unpacked with names that it does not have.
+     */
+    @Test
+    public void aMapZipsNamesAndCommentsAreUtf8AsTheChecksReadThem() throws IOException {
+        Charset windows = Charset.forName("IBM437");
+        String scenario = "many/many_scenario.lua";
+        File name = write("name.zip", zip(windows, null, scenario, "version = 3", "many/Décor.dds", "decal"));
+        File comment = write("comment.zip", zip(windows, "Décor", scenario, "version = 3"));
+
+        for (File zip : new File[] {name, comment}) {
+            ZipException e = assertThrows(zip.getName(), ZipException.class, () -> Vault.checkMapZip(zip, "many"));
+            assertEquals(zip.getName(), "an entry's name or comment is not UTF-8, as older tools on Windows write them",
+                e.getMessage());
+            assertTrue(zip.getName(), e.getCause() instanceof CharacterCodingException);
+        }
     }
 
     /**

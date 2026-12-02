@@ -613,9 +613,10 @@ public class InboxTest {
 
     /**
      * A zip with a name or a comment that is not UTF-8, as an older Windows tool writes them in its code page, is CORRUPT,
-     * as any that does not open: java.util.zip throws IllegalArgumentException for it, in the directory that the checks
-     * read and in an entry's own header, which alone the unpacking reads. The JDK's ZipFile turns such names down as it
-     * opens, Android's as it opens or lists them, by its version.
+     * as any that does not open. The checks read the directory's names and comments themselves: Java 17's ZipFile refuses
+     * them, while Android's takes them with those bytes replaced. An entry's own header, which alone the unpacking reads, is
+     * java.util.zip's: the JDK's ZipInputStream refuses its name, while Android's replaces those bytes, which makes a name
+     * that is not in the directory, CORRUPT too.
      */
     @Test
     public void aZipWithANameOrACommentNotInUtf8IsCorrupt() throws Exception {
@@ -623,8 +624,8 @@ public class InboxTest {
         String scenario = "SCMP_007/SCMP_007_scenario.lua";
         String notUtf8 = "an entry's name or comment is not UTF-8, as older tools on Windows write them" + CORRUPT_END;
         String uri = bring(MAP, VaultTest.zip(windows, null, scenario, "version = 3", "SCMP_007/env/Décor.dds", "decal"));
-        String message = failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage();
-        assertTrue(message, message.startsWith("maps/scmp_007.zip is no zip that unpacks inside scmp_007/: "));
+        assertEquals("maps/scmp_007.zip is no zip that unpacks inside scmp_007/: " + notUtf8,
+            failure(Inbox.Code.CORRUPT, () -> commit(MAP)).getMessage());
 
         bring(MAP, VaultTest.zip(windows, "Décor", scenario, "version = 3"));
         assertEquals("maps/scmp_007.zip is no zip that unpacks inside scmp_007/: " + notUtf8,
