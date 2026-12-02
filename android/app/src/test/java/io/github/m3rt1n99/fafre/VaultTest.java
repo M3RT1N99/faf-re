@@ -12,6 +12,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -344,10 +345,20 @@ public class VaultTest {
 
     /** A zip of these entries, each name followed by its text, a name with a / at its end a folder's. */
     static byte[] zip(String... nameText) throws IOException {
+        return zip(StandardCharsets.UTF_8, null, nameText);
+    }
+
+    /**
+     * A zip of these entries with their names, and {@code comment} on each when it is not null, in the code page
+     * {@code names}, as an older tool on Windows writes them in its own: ZIP's UTF-8 flag goes with UTF-8 alone.
+     */
+    static byte[] zip(Charset names, String comment, String... nameText) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+        try (ZipOutputStream zip = new ZipOutputStream(bytes, names)) {
             for (int i = 0; i < nameText.length; i += 2) {
-                zip.putNextEntry(new ZipEntry(nameText[i]));
+                ZipEntry entry = new ZipEntry(nameText[i]);
+                entry.setComment(comment);
+                zip.putNextEntry(entry);
                 zip.write(nameText[i + 1].getBytes(StandardCharsets.UTF_8));
                 zip.closeEntry();
             }
@@ -358,17 +369,51 @@ public class VaultTest {
     /** {@code zip} with its entry {@code name} a Unix symbolic link in its central directory, as Info-ZIP stores one. */
     static byte[] asLink(byte[] zip, String name) {
         byte[] bytes = zip.clone();
-        byte[] wanted = name.getBytes(StandardCharsets.UTF_8);
-        ByteBuffer header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-        for (int at = 0; at + 46 + wanted.length <= bytes.length; ++at) {
-            if (header.getInt(at) == 0x02014b50 && (header.getShort(at + 28) & 0xFFFF) == wanted.length
-                && Arrays.equals(Arrays.copyOfRange(bytes, at + 46, at + 46 + wanted.length), wanted)) {
-                // Made by Unix, and the mode lrwxrwxrwx in the external attributes' high half.
-                bytes[at + 5] = 3;
-                header.putInt(at + 38, 0120777 << 16);
-                return bytes;
-            }
+        int at = Header.CENTRAL.of(bytes, name);
+        // Made by Unix, and the mode lrwxrwxrwx in the external attributes' high half.
+        bytes[at + 5] = 3;
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(at + 38, 0120777 << 16);
+        return bytes;
+    }
+
+    /**
+     * {@code zip} with its entry {@code name}'s own header naming it {@code local}, of as many bytes, while its central
+     * directory's header names it as before.
+     */
+    static byte[] withLocalName(byte[] zip, String name, byte[] local) {
+        byte[] bytes = zip.clone();
+        assertEquals(name.getBytes(StandardCharsets.UTF_8).length, local.length);
+        System.arraycopy(local, 0, bytes, Header.LOCAL.of(bytes, name) + Header.LOCAL.nameAt, local.length);
+        return bytes;
+    }
+
+    /** An entry's headers in a zip: its own, before its data, and its central directory's. */
+    private enum Header {
+        LOCAL(0x04034b50, 26, 30),
+        CENTRAL(0x02014b50, 28, 46);
+
+        final int signature;
+        /** Where in the header its name's length is, and where its name begins. */
+        final int nameLengthAt;
+        final int nameAt;
+
+        Header(int signature, int nameLengthAt, int nameAt) {
+            this.signature = signature;
+            this.nameLengthAt = nameLengthAt;
+            this.nameAt = nameAt;
         }
-        throw new AssertionError("no central header of " + name);
+
+        /** Where {@code zip}'s header of this kind for its entry {@code entry} begins. */
+        int of(byte[] zip, String entry) {
+            byte[] wanted = entry.getBytes(StandardCharsets.UTF_8);
+            ByteBuffer header = ByteBuffer.wrap(zip).order(ByteOrder.LITTLE_ENDIAN);
+            for (int at = 0; at + nameAt + wanted.length <= zip.length; ++at) {
+                if (header.getInt(at) == signature && (header.getShort(at + nameLengthAt) & 0xFFFF) == wanted.length
+                    && Arrays.equals(Arrays.copyOfRange(zip, at + nameAt, at + nameAt + wanted.length), wanted)) {
+                    return at;
+                }
+            }
+            throw new AssertionError("no " + this + " header of " + entry);
+        }
     }
 }

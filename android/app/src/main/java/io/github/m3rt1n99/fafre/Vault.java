@@ -286,13 +286,15 @@ final class Vault {
     }
 
     /**
-     * A map zip that the FAF client brings (Inbox's commit), checked before it unpacks: it opens as a zip, each of its entries
-     * lies inside {@code <folder>/}, in any case, with no absolute path, no "..", no "\" and no link (ZipException: a Zip Slip
-     * is a corrupt file), and the folder holds its scenario (Missing). Its bytes unpacked, as its directory says them.
+     * A map zip that the FAF client brings (Inbox's commit), checked before it unpacks: it opens as a zip, its names and
+     * comments UTF-8 (notUtf8), each of its entries lies inside {@code <folder>/}, in any case, with no absolute path, no
+     * "..", no "\" and no link (ZipException: a Zip Slip is a corrupt file), and the folder holds its scenario (Missing). Its
+     * bytes unpacked, as its directory says them.
      */
     static long checkMapZip(File zip, String folder) throws IOException {
         long unpacked = 0;
         boolean scenario = false;
+        // ZipFile decodes the names and the comments as it opens or as it lists them, by its version.
         try (ZipFile file = new ZipFile(zip)) {
             for (Enumeration<? extends ZipEntry> entries = file.entries(); entries.hasMoreElements(); ) {
                 ZipEntry entry = entries.nextElement();
@@ -304,6 +306,8 @@ final class Vault {
                 scenario |= path.size() == 2 && !entry.isDirectory() && isScenario(path.get(1));
                 unpacked += Math.max(0, entry.getSize());
             }
+        } catch (IllegalArgumentException e) {
+            throw notUtf8(e);
         }
         String link = link(zip);
         if (link != null) {
@@ -419,13 +423,13 @@ final class Vault {
         return null;
     }
 
-    /** {@code zip}'s files into {@code dest}, none outside it (ZipException); {@code stop}: what stops it. */
+    /** {@code zip}'s files into {@code dest}, none outside it and its names UTF-8 (ZipException); {@code stop}: what stops it. */
     static void unzip(File zip, File dest, Cancellation.Check stop) throws IOException {
         String root = dest.getCanonicalPath() + File.separator;
         byte[] buffer = new byte[1 << 16];
         try (ZipInputStream in = new ZipInputStream(new FileInputStream(zip))) {
             ZipEntry entry;
-            while ((entry = in.getNextEntry()) != null) {
+            while ((entry = next(in)) != null) {
                 File target = new File(dest, entry.getName());
                 if (!target.getCanonicalPath().startsWith(root)) {
                     throw new ZipException("zip entry outside its folder: " + entry.getName());
@@ -445,6 +449,26 @@ final class Vault {
                 }
             }
         }
+    }
+
+    /** The zip's next entry, or null after its last, read from its own header. */
+    private static ZipEntry next(ZipInputStream in) throws IOException {
+        try {
+            return in.getNextEntry();
+        } catch (IllegalArgumentException e) {
+            throw notUtf8(e);
+        }
+    }
+
+    /**
+     * java.util.zip's IllegalArgumentException as the ZipException it is: an entry's name, or in ZipFile its comment, that is
+     * not UTF-8, as older tools on Windows write them in their code page without ZIP's UTF-8 flag, which java.util.zip reads
+     * as UTF-8 all the same (ScfaZip.next).
+     */
+    private static ZipException notUtf8(IllegalArgumentException cause) {
+        ZipException e = new ZipException("an entry's name or comment is not UTF-8, as older tools on Windows write them");
+        e.initCause(cause);
+        return e;
     }
 
     /** A copy of the folder {@code source} as {@code dest} (shared storage has no links). */

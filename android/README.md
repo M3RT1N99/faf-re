@@ -727,9 +727,10 @@ Groups and names are compared in any case, by the client and by the app.
   goes on from; `CORRUPT` for a longer one); its MD5, where one was given (`CORRUPT`); a package, and a map's or a mod's
   zip, must open as a zip (`CORRUPT`), which finds a cut-off file or an error page, and without an MD5 that is all: a
   changed byte within passes, as in this app's own downloads; the init file is UTF-8, with the one place where this app
-  sets the vault (`INIT_FILE`); every entry of a map's zip lies inside `<folder>/`, in any case, with no absolute path,
-  no `..`, no `\` and no link (`CORRUPT`: a Zip Slip is a corrupt file), and its folder holds its scenario (`NO_MAP`), a
-  mod's zip a mod of that uid (`NO_MOD`), and either one unpacked fits in the room (`NO_ROOM`). A part that `CORRUPT`
+  sets the vault (`INIT_FILE`); every entry of a map's zip has its name and comment in UTF-8, not in an older Windows
+  tool's code page, and lies inside `<folder>/`, in any case, with no absolute path, no `..`, no `\` and no link
+  (`CORRUPT`: a Zip Slip is a corrupt file), and its folder holds its scenario (`NO_MAP`), a mod's zip a mod of that
+  uid (`NO_MOD`), and either one unpacked fits in the room (`NO_ROOM`). A part that `CORRUPT`
   turns down is deleted, while its record and URI stay: the client writes it again from 0 (`"wt"`) and commits again;
   the app sets no limit, and the client tries once more, then reports the failure. One that `INIT_FILE`, `NO_MAP` or
   `NO_MOD` turns down is deleted with its record: its URI fails to open until a new `files_begin`. After `SHORT`,
