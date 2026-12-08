@@ -36,7 +36,8 @@ final class GameStart {
      * switch in any case, and takes its first.
      */
     static final List<String> OWN_SWITCHES = Collections.unmodifiableList(Arrays.asList(
-        "/init", "/log", "/notelemetry", "/nolauncher", HudScale.SWITCH, HudScale.MOST_SWITCH, "/nomovie", "/fullscreen"));
+        "/init", "/log", "/notelemetry", "/nolauncher", "/fafmenu", HudScale.SWITCH, HudScale.MOST_SWITCH, "/nomovie",
+        "/fullscreen"));
 
     private static final Pattern SPACE = Pattern.compile("\\s");
 
@@ -302,6 +303,9 @@ final class GameStart {
             // FAF's main menu, not the engine's in-game launcher, whose sign-in, lobby and downloads are the FAF client
             // app's on Android (android/native/src/app/OnlineLauncherAndroid.cpp).
             "/nolauncher",
+            // FAF's drop-down of the game's Menu tab, which the UI package sizes for a finger and gives the phone's keyboard
+            // (fafre_ui's lua/ui/game/tabs.lua), not the engine's game menu in its launcher's look (data/fafengine's tabs.lua).
+            "/fafmenu",
             // The HUD's factor, which the UI package's Lua reads (fafre/scale.lua), and the most the user's UI scale can make of it.
             HudScale.SWITCH, hudScale, HudScale.MOST_SWITCH, hudMost));
         if (noMovie) {

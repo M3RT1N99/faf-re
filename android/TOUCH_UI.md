@@ -20,6 +20,11 @@ and Exit, and the lobby no Launch Game. So the two parts are handled differently
   finger scrolls down, and lists scroll inside it; a dialog that fits gets a factor of its own, which leaves it sharp. There is no
   zoom gesture (the user's decision). See "The menus".
 
+The engine's interface scale (`data/fafengine`, `modules/lua/ui/uiscale.lua`, upstream's since December 2026) applies the UI
+scale at once and starts it from the display's scale (*Match display scale*). A phone's display scale is its density: on the
+S22 Ultra it put the front end at 1.75. On the phone the interface starts at 1 in every Lua state and follows no display (`maui/layouthelpers.lua`),
+a chosen UI scale waits for the next game, and *Match display scale* is left out (`ui/dialogs/options.lua`).
+
 ## The measurements
 
 `android/tools/ui_census` is the measuring tool: a Lua hook that wraps the engine's control constructors, so
@@ -72,6 +77,10 @@ The engine's own lobby screen (`data/fafengine`, `modules/lua/ui/lobby/lobbyview
 which the engine draws over FAF's lobby, stays off on the phone (`ui/lobby/lobby.lua`): it is laid out for a desktop's
 picture, and at the HUD factor its rows and its map panel run past the phone's on both sides, the players' names and its
 *Classic view* button among them. FAF's lobby above shows.
+
+The engine's game menu in its launcher's look (`modules/lua/ui/game/gamemenu.lua`), which the Menu tab opens since December
+2026, stays off as well: the app starts the game with `/fafmenu`, upstream's switch for FAF's drop-down, which the hook of
+`ui/game/tabs.lua` sizes for a finger and gives the phone's *Keyboard*.
 
 ## How it is built
 
@@ -201,7 +210,7 @@ finger leaves after the dialog is there, and which FAF then sizes anew with its 
 | `lua/ui/game/avatars.lua` | A finger's pointer leaves after each tap (below), which FAF's avatar took for the mouse going and started its round of the idle units over, so that each tap took the first: the round goes on while the unit it took last still stands just before it in the avatar's list, which FAF makes anew each beat without the units ordered since, and starts over at the best idle unit where it does not, as a mouse's click after the order does |
 | `lua/ui/game/minimap.lua`, `lua/ui/game/chat.lua` | Their default places lie under the multifunction panel, Griff's rail and the unit view: a new window goes where it covers no panel and none of Griff's pieces, the minimap right of the screen's middle and the chat window above it ("The rail, the control groups and the keyboard"), and the reset button brings it back there (the chat's lines made again for its size); a place the user chose stays. From FAF 3841 on `chat.lua` only forwards to the new chat (the engine imports it at Enter): its hook does nothing there |
 | `lua/ui/game/chat/chatinterface.lua` | FAF 3841's chat window: its `DefaultRect`, the new window's place and its reset button's, lies at the HUD's factor below the picture; it is the chat's home, 8 of FAF's pixels wider for the title this window has |
-| `lua/ui/dialogs/options.lua` | `DialogAt`: shown larger, with fewer rows (see "The menus"); the UI scale needs no restart |
+| `lua/ui/dialogs/options.lua` | `DialogAt`: shown larger, with fewer rows (see "The menus"); the UI scale needs no restart, and the engine's *Match display scale* is left out |
 | `lua/maui/bitmap.lua` | A bitmap keeps the size it was made at (above) |
 | `lua/maui/window.lua` | Each window (the chat's, its options', the minimap's) is told to `fafre/opened.lua` as it is made: nothing of Griff's covers it |
 | `lua/ui/uiutil.lua` | A question in the front end is `BuiltAt`, as large on the glass as a session's. It holds no factor, as the lobby asks one (that it is connecting) just before it builds all the rest |
@@ -218,7 +227,7 @@ finger leaves after the dialog is there, and which FAF then sizes anew with its 
 | `lua/ui/campaign/selectcampaign.lua` | Skipping the timeline's film (a tap, or Back) went to a call of FAF's with arguments it no longer takes, which left a black screen: it goes where the film's end goes |
 | `lua/ui/campaign/operationbriefing.lua` | The rows of the choice of difficulty and faction, `BuiltAt` a factor that makes them 5 mm |
 | `lua/ui/uimain.lua` | A new front end takes the fingers and the view back from what the last state declared; each state, as it is set up (`SetupUI`), says which hooks this FAF runs no more, as their files are gone (`CheckHookedFiles`, above). The front end's first screen gets the bar's *Keys* in its top left corner (`fafre/bar.lua`, 6.5 mm), over FAF's screens to come, while the touch layer takes fingers |
-| `lua/maui/layouthelpers.lua` | The front end's factor is 1, whatever the UI scale says |
+| `lua/maui/layouthelpers.lua` | The front end's factor is 1, whatever the UI scale says, and the engine's interface scale starts at 1 and follows no display |
 | `lua/maui/slider.lua` | A press on a slider's bar also takes the thumb, for the drag that may follow |
 | `lua/ui/controls/combo.lua` | A dropdown's rows are 5 mm on the glass, it stays on what the screen shows, and it opens with its choice in view |
 | `lua/ui/lobby/lobby.lua` | `Page`; the slot rows' distance; the row under a finger in the list of observers; what goes on under a dialog with a factor of its own stays at the lobby's (`AtFrontEnd`) |

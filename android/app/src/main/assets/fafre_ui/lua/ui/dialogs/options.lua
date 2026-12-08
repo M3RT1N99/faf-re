@@ -49,15 +49,24 @@ do
             return row
         end
 
-        -- The UI scale is the HUD's here, which a session reads as it starts: no restart.
+        -- The UI scale is the HUD's here, which a session reads as it starts: no restart. The engine's "Match display scale"
+        -- after it would follow the phone's density, which the interface does not (maui/layouthelpers.lua): it is left out.
         Scale.Try('the option of the UI scale', function()
             local found = false
             for _, section in import('/lua/options/options.lua').options do
-                for _, item in section.items do
+                local kept = {}
+                for i = 1, table.getn(section.items) do
+                    local item = section.items[i]
                     if item.key == 'ui_scale' then
                         item.restart = false
                         found = true
                     end
+                    if item.key ~= 'ui_scale_auto' then
+                        table.insert(kept, item)
+                    end
+                end
+                if table.getn(kept) < table.getn(section.items) then
+                    section.items = kept
                 end
             end
             if not found then

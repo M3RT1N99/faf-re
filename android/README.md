@@ -95,7 +95,7 @@ the game data they imported. Everything lives in the app's external files folder
 - **Game** (card 5, `GameActivity`): `libfafgame.so`, the engine's own POSIX client on SDL3, starts as
   the PC starts it, with the SCFA import and FAF's game files of the newest version on the phone (the
   highest whole one; a launcher's start names its own, below): `ForgedAlliance.exe /init <its init file>
-  /log game/engine.sclog /notelemetry /nolauncher /fafre_hud_scale <factor> /fafre_hud_most <factor> /fullscreen <the picture's size>`, the program's path
+  /log game/engine.sclog /notelemetry /nolauncher /fafmenu /fafre_hud_scale <factor> /fafre_hud_most <factor> /fullscreen <the picture's size>`, the program's path
   in the game files' `bin` folder. `GameActivity` is SDL's activity (`SDLActivity`), which loads the library
   and starts the program on a thread of its own; it runs in a process of its own (`:game`), which ends with
   the program, as a Windows program's does, and goes on while the activity is in the back, its simulation
@@ -508,7 +508,7 @@ from where it stood about 40 s after the game came back to the front.
 
 The whitelist of `LAUNCHER_ARGUMENTS`: each switch spelled so, once, followed by its value. Anything else gives
 `ARGUMENTS`, in both flavors (contract 2): any other switch, among them `/hostgame`, `/joingame`, `/init`, `/log`,
-`/prefs`, `/fullscreen`, `/nomovie`, `/notelemetry`, `/nolauncher`, `/nobugreport`, `/con`, `/rejoinoffer`, `/rejoinkeyfile` and
+`/prefs`, `/fullscreen`, `/nomovie`, `/notelemetry`, `/nolauncher`, `/fafmenu`, `/nobugreport`, `/con`, `/rejoinoffer`, `/rejoinkeyfile` and
 `/rejoin`, a switch in another case (the engine would find it), a value where a switch goes, a file's path, a host off
 the loopback, a switch twice, and a missing or bad value.
 
@@ -526,7 +526,7 @@ the loopback, a switch twice, and a missing or bad value.
 | `/subdivision` | `I`, `II`, `III`, `IV` or `V`: the division's step; `grandmaster` and `unlisted` have none, and the Java client leaves the switch out |
 
 A start plays one replay, `REPLAY` or `/replay`, and a rejoin none (`ARGUMENTS`). The switches go after the activity's
-own (`/init`, `/log`, `/notelemetry`, `/nolauncher`, the HUD's two, `/nomovie` for an import without movies), this side's after the
+own (`/init`, `/log`, `/notelemetry`, `/nolauncher`, `/fafmenu`, the HUD's two, `/nomovie` for an import without movies), this side's after the
 launcher's, and `/fullscreen <the picture's size>` last.
 
 **`engine`'s start (contract 2).** `cards` takes the start above, but from a caller signed with FAF's client release
