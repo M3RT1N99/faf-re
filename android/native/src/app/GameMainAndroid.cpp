@@ -29,8 +29,9 @@
 // The report (FAF_GAME_REPORT, which the activity sets: GameReport.java) gets the lines the app reads:
 // when the first frame went to the screen, and the program's exit code; and of the engine's log what a
 // tester's report needs from this phone: the GPU the renderer took, each swap chain, whether BC textures
-// are the GPU's or decoded on the CPU, and the output the sound plays through, or why it has none. The
-// activity asks whether the first frame came (GamePhase.firstFrame): the game loads until then.
+// are decoded on the CPU (without that line they are the GPU's), and the output the sound plays through,
+// or why it has none. The activity asks whether the first frame came (GamePhase.firstFrame): the game
+// loads until then.
 
 #include <android/log.h>
 #include <jni.h>
@@ -87,11 +88,10 @@ namespace
     return static_cast<std::int64_t>(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
   }
 
-  /// The engine's log lines that go into the report, by how they begin (src/gpg/gal/backends/vulkan/DeviceVulkan.cpp and
-  /// its patch): the device, each swap chain, the BC textures' way.
+  /// The engine's log lines that go into the report, by how they begin (src/gpg/gal/backends/vulkan/DeviceVulkan.cpp):
+  /// the device, each swap chain, and BC textures decoded on the CPU, which the engine says only when they are.
   constexpr std::string_view kRendererLines[] = {
-    "Vulkan: device created on ", "Vulkan: swap chain ", "Vulkan: the device has no BC texture compression",
-    "Vulkan: BC1 to BC3 textures are decoded on the CPU", "Vulkan: BC textures are the GPU's"};
+    "Vulkan: device created on ", "Vulkan: swap chain ", "Vulkan: no BC textures"};
   /// The sound engine is up (moho/audio/AudioEngine.cpp, after XACT's Initialize and 3D audio's): FACT's mastering voice,
   /// FAudio's, plays through SDL's audio output by then.
   constexpr std::string_view kSoundUp = "MEM: 0 bytes SND";

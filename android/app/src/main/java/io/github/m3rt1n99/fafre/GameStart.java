@@ -36,7 +36,7 @@ final class GameStart {
      * switch in any case, and takes its first.
      */
     static final List<String> OWN_SWITCHES = Collections.unmodifiableList(Arrays.asList(
-        "/init", "/log", "/notelemetry", HudScale.SWITCH, HudScale.MOST_SWITCH, "/nomovie", "/fullscreen"));
+        "/init", "/log", "/notelemetry", "/nolauncher", HudScale.SWITCH, HudScale.MOST_SWITCH, "/nomovie", "/fullscreen"));
 
     private static final Pattern SPACE = Pattern.compile("\\s");
 
@@ -299,6 +299,9 @@ final class GameStart {
             // The engine would send its records of desyncs and of a game's end to its author's server, with the players'
             // names, and nobody here has agreed to that.
             "/notelemetry",
+            // FAF's main menu, not the engine's in-game launcher, whose sign-in, lobby and downloads are the FAF client
+            // app's on Android (android/native/src/app/OnlineLauncherAndroid.cpp).
+            "/nolauncher",
             // The HUD's factor, which the UI package's Lua reads (fafre/scale.lua), and the most the user's UI scale can make of it.
             HudScale.SWITCH, hudScale, HudScale.MOST_SWITCH, hudMost));
         if (noMovie) {

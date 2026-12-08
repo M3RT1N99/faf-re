@@ -1,10 +1,10 @@
-// faf_shell_tests (android/native/README.md, Tests): the patched shell's rule for a key-down a handler took
-// (patches/src/platform/shell/Shell.cpp.patch, patches/README.md): it gets no char, neither the char the shell makes
-// for a key SDL types no text for (Enter) nor the window system's text for it, which comes before the key's key-up; a
-// key-down the handlers skip gets both; a key-up ends the rule, so that later text, which no key of its own brought,
-// gets its char. ShellApp::Dispatch takes the events from a window layer of the test's own (platform/Window.h)
-// and hands them to a frame whose first handler is the test's. Linked statically, so it runs on the emulator and on
-// Linux hosts. Exit code 0 when every check passes.
+// faf_shell_tests (android/native/README.md, Tests): the shell's rule for a key-down a handler took, the engine's
+// (sLastKeyDownProcessed), with the patch's end of it (patches/src/platform/shell/Shell.cpp.patch, patches/README.md):
+// it gets no char, neither the char the shell makes for a key SDL types no text for (Enter) nor the window system's
+// text for it, which comes before the key's key-up; a key-down the handlers skip gets both; a key-up ends the rule, so
+// that later text, which no key of its own brought, gets its char. ShellApp::Dispatch takes the events from a window
+// layer of the test's own (platform/Window.h) and hands them to a frame whose first handler is the test's. Linked
+// statically, so it runs on the emulator and on Linux hosts. Exit code 0 when every check passes.
 
 #include <Windows.h>
 
@@ -221,6 +221,7 @@ namespace platform::window
   }
   void SetFrameStyle(
     Handle,
+    bool,
     bool,
     bool
   )

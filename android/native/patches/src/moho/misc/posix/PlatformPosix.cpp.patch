@@ -1,8 +1,8 @@
 diff --git a/src/moho/misc/posix/PlatformPosix.cpp b/src/moho/misc/posix/PlatformPosix.cpp
-index 0398883..8ce31b1 100644
+index 9c3a23f0a..9934ede0e 100644
 --- a/src/moho/misc/posix/PlatformPosix.cpp
 +++ b/src/moho/misc/posix/PlatformPosix.cpp
-@@ -168,6 +168,12 @@ void moho::WIN_OkBox(
+@@ -170,6 +170,12 @@ void moho::WIN_OkBox(
    const gpg::StrArg text
  )
  {
@@ -12,6 +12,6 @@ index 0398883..8ce31b1 100644
 +    sOkBoxPresenter(caption, text);
 +    return;
 +  }
-   std::fprintf(stderr, "[%s] %s\n", caption != nullptr ? caption : "", text != nullptr ? text : "");
+   std::println(stderr, "[{}] {}", caption != nullptr ? caption : "", text != nullptr ? text : "");
    std::fflush(stderr);
  }

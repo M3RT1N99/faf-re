@@ -1,8 +1,8 @@
 diff --git a/src/gpg/gal/backends/vulkan/DeviceVulkan.cpp b/src/gpg/gal/backends/vulkan/DeviceVulkan.cpp
-index 215312f..fcf31c9 100644
+index 9cda4260b..68a76cffb 100644
 --- a/src/gpg/gal/backends/vulkan/DeviceVulkan.cpp
 +++ b/src/gpg/gal/backends/vulkan/DeviceVulkan.cpp
-@@ -3,14 +3,21 @@
+@@ -3,14 +3,20 @@
  #include "DeviceVulkan.h"
  
  #include <algorithm>
@@ -11,7 +11,6 @@ index 215312f..fcf31c9 100644
  #include <chrono>
  #include <cstdarg>
  #include <cstdio>
-+#include <cstdlib>
  #include <cstring>
 +#include <set>
  #include <string>
@@ -24,92 +23,21 @@ index 215312f..fcf31c9 100644
  #if FAFRE_PLATFORM_WINDOWS
  #include <d3dcompiler.h>
  #include <wrl/client.h>
-@@ -19,6 +26,7 @@
- #include "platform/posix/dxc/DxcGlue.h"
- #endif
- 
-+#include "gpg/core/utils/Global.h"
- #include "gpg/core/utils/Logging.h"
- #include "gpg/gal/backends/common/BackendErrors.h"
- #include "gpg/gal/backends/common/ImageCodec.h"
-@@ -37,6 +45,7 @@
- #include "gpg/gal/effects/RayTracedShadows.h"
- #include "gpg/gal/effects/ShadowCascades.h"
- #include "gpg/gal/effects/TextureFiltering.h"
-+#include "gpg/gal/Error.hpp"
- #include "gpg/gal/Head.hpp"
- #include "gpg/gal/IndexBufferContext.hpp"
- #include "gpg/gal/PipelineDefer.h"
-@@ -47,6 +56,26 @@
- #include "VulkanAttachmentBarrier.h"
+@@ -55,6 +61,13 @@
  #include "VulkanSurface.h"
+ #include "VulkanSwapChain.h"
  
-+namespace gpg::gal::imaging
-+{
-+  // Android client build: BC1, BC2 and BC3 on the CPU, with WARP's decode
-+  // (android/native/src/gal/BlockCompressionAndroid.h).
-+  void DecodeBcLevel(DXGI_FORMAT format, const void* blocks, std::size_t rowPitch, std::uint32_t width, std::uint32_t height,
-+                     std::uint8_t* rgba);
-+  void EncodeBcLevel(DXGI_FORMAT format, const std::uint8_t* rgba, std::uint32_t width, std::uint32_t height, void* blocks,
-+                     std::size_t rowPitch);
-+} // namespace gpg::gal::imaging
-+
 +namespace gpg::gal::vulkan
 +{
-+  // Android client build: a window's surface can go while the program runs, which the platform
-+  // unit says for what VulkanSurface.h has (android/native/src/gal/VulkanSurfaceAndroid.cpp).
-+  void DestroyWindowSurface(VkInstance instance, VkSurfaceKHR surface) noexcept;
-+  [[nodiscard]] bool WindowSurfaceIsCurrent() noexcept;
-+  void WaitForWindowSurface() noexcept;
++  // Android client build: a frame with draws reached the window: the first ends the app's loading, and each ends
++  // the render thread's work for its performance hint (android/native/src/gal/VulkanSurfaceAndroid.cpp).
 +  void WindowSurfacePresented() noexcept;
 +} // namespace gpg::gal::vulkan
 +
  namespace gpg::gal
  {
    using backend::CheckHresult;
-@@ -134,6 +163,41 @@ namespace gpg::gal
-       return format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-     }
- 
-+    /**
-+     * Android client build: 8-bit RGBA and BGRA, the same pixels with red and blue in each
-+     * other's place. Android's window surfaces are R8G8B8A8 while the engine's back buffer is
-+     * B8G8R8A8 (CreateSwapChain): a copy between the two has to convert, a readback to swap.
-+     */
-+    [[nodiscard]] bool OtherChannelOrder(const VkFormat first, const VkFormat second) noexcept
-+    {
-+      const auto rgba = [](const VkFormat format) { return format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_R8G8B8A8_SRGB; };
-+      const auto bgra = [](const VkFormat format) { return format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB; };
-+      return (rgba(first) && bgra(second)) || (bgra(first) && rgba(second));
-+    }
-+
-+    /**
-+     * Android client build: BC1, BC2 and BC3 data held by an R8G8B8A8 image, on a device without
-+     * BC textures (CreateTexture). The engine keeps the BC format and its bytes; the uploads
-+     * decode them, the readbacks encode them again.
-+     */
-+    [[nodiscard]] bool DecodedOnCpu(const DXGI_FORMAT format, const VkFormat imageFormat) noexcept
-+    {
-+      return format >= DXGI_FORMAT_BC1_TYPELESS && format <= DXGI_FORMAT_BC3_UNORM_SRGB &&
-+        (imageFormat == VK_FORMAT_R8G8B8A8_UNORM || imageFormat == VK_FORMAT_R8G8B8A8_SRGB);
-+    }
-+
-+    /**
-+     * Android client build: around a submission, a thrown error would reach CD3DDevice::Paint, which
-+     * goes on with the next frame and a command buffer in no state to record into. A phone can run out
-+     * of memory here: the program ends, and says why.
-+     */
-+    void CheckCommandBuffer(const VkResult result, const int line)
-+    {
-+      if (result != VK_SUCCESS) {
-+        gpg::Die("Vulkan: %s at DeviceVulkan.cpp(%d)", vulkan::ResultName(result), line);
-+      }
-+    }
-+
-     /** See DeviceD3D12: plain counts, D3DSTREAMSOURCE_INDEXEDDATA | count, or an instance-data stream. */
-     [[nodiscard]] std::uint32_t InstanceCount(
-       const std::int32_t token
-@@ -316,6 +380,351 @@ namespace gpg::gal
+@@ -324,6 +337,351 @@ namespace gpg::gal
        }
        return VK_FALSE;
      }
@@ -461,7 +389,7 @@ index 215312f..fcf31c9 100644
    } // namespace
  
    namespace
-@@ -399,6 +808,7 @@ namespace gpg::gal
+@@ -411,6 +769,7 @@ namespace gpg::gal
        CollectCompleted();
        mPipelineMemo.Clear();
        CollectPendingPipelines(); // into mPipelines, destroyed below
@@ -469,7 +397,7 @@ index 215312f..fcf31c9 100644
        for (auto& [key, pipeline] : mPipelines) {
          if (pipeline != VK_NULL_HANDLE) {
            Vk().vkDestroyPipeline(mDevice, pipeline, nullptr);
-@@ -448,6 +858,11 @@ namespace gpg::gal
+@@ -460,6 +819,11 @@ namespace gpg::gal
          }
          frame = Frame{};
        }
@@ -481,64 +409,7 @@ index 215312f..fcf31c9 100644
        if (mPipelineCache != VK_NULL_HANDLE) {
          mPipelineCacheFile.Close(mDevice, mPipelineCache);
          Vk().vkDestroyPipelineCache(mDevice, mPipelineCache, nullptr);
-@@ -477,7 +892,7 @@ namespace gpg::gal
-     } else {
-       for (SwapChain& swapChain : mSwapChains) {
-         if (swapChain.surface != VK_NULL_HANDLE && mInstance != VK_NULL_HANDLE) {
--          Vk().vkDestroySurfaceKHR(mInstance, swapChain.surface, nullptr);
-+          vulkan::DestroyWindowSurface(mInstance, swapChain.surface);
-         }
-       }
-       mSwapChains.clear();
-@@ -673,11 +1088,25 @@ namespace gpg::gal
-     features.features.fillModeNonSolid = available.features.fillModeNonSolid;
-     features.features.textureCompressionBC = available.features.textureCompressionBC;
-     features.features.tessellationShader = available.features.tessellationShader;
-+    features.features.depthBiasClamp = available.features.depthBiasClamp;
-     mAnisotropy = available.features.samplerAnisotropy == VK_TRUE;
-     mWireframeSupported = available.features.fillModeNonSolid == VK_TRUE;
-     mTessellationSupported = available.features.tessellationShader == VK_TRUE;
-+    mDepthBiasClamp = available.features.depthBiasClamp == VK_TRUE;
-+    // Android client build: phones' GPUs mostly lack BC textures (the Galaxy S22's Xclipse 920
-+    // has ETC2 and ASTC). The device comes up without them; CreateTexture holds BC1 to BC3 as
-+    // R8G8B8A8, decoded on the CPU, and refuses the other BC formats. FAF_VULKAN_BC_ON_CPU=1 goes
-+    // that way on a GPU with them too, which tries the phones' way on the emulator.
-+    const char* const bcOnCpu = std::getenv("FAF_VULKAN_BC_ON_CPU");
-+    mBcTextures =
-+      available.features.textureCompressionBC == VK_TRUE && (bcOnCpu == nullptr || std::strcmp(bcOnCpu, "1") != 0);
-+    features.features.textureCompressionBC = mBcTextures ? VK_TRUE : VK_FALSE;
-     if (available.features.textureCompressionBC != VK_TRUE) {
--      ThrowError("DeviceVulkan.cpp", __LINE__, "the Vulkan device has no BC texture compression");
-+      gpg::Warnf("Vulkan: the device has no BC texture compression; BC1 to BC3 textures are decoded on the CPU");
-+    } else if (!mBcTextures) {
-+      gpg::Logf("Vulkan: BC1 to BC3 textures are decoded on the CPU (FAF_VULKAN_BC_ON_CPU), not by the device's BC");
-+    } else {
-+      gpg::Logf("Vulkan: BC textures are the GPU's");
-     }
-     // A software rasterizer (llvmpipe, as in a virtual machine without 3D, issue #256) gets no ray
-     // queries below: ray-traced shadows would trace on the CPU that already rasterizes every pixel.
-@@ -799,6 +1228,20 @@ namespace gpg::gal
- 
-   void DeviceVulkan::CreateLayouts()
-   {
-+    // Android client build: the layout gives each stage all of an effect's textures and samplers, by
-+    // the effect's numbers (terrain.fx has 34 and 36), where Vulkan promises a stage only 16 of each.
-+    if (
-+      mProperties.limits.maxPerStageDescriptorSampledImages < kTextureBindings ||
-+      mProperties.limits.maxPerStageDescriptorSamplers < kSamplerBindings
-+    ) {
-+      gpg::Warnf(
-+        "Vulkan: the device allows %u textures and %u samplers per stage where the effects' layout has %u and %u",
-+        mProperties.limits.maxPerStageDescriptorSampledImages,
-+        mProperties.limits.maxPerStageDescriptorSamplers,
-+        kTextureBindings,
-+        kSamplerBindings
-+      );
-+    }
-     // Tessellated passes (engine addition) read textures and constants in their hull and domain shaders too.
-     const VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT |
-       (mTessellationSupported ? VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT
-@@ -891,6 +1334,15 @@ namespace gpg::gal
+@@ -952,6 +1316,15 @@ namespace gpg::gal
        cache.pInitialData = nullptr;
        CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkCreatePipelineCache(mDevice, &cache, nullptr, &mPipelineCache));
      }
@@ -554,70 +425,7 @@ index 215312f..fcf31c9 100644
  
      effects::SamplerDesc defaults;
      mDefaultSampler = SamplerFor(defaults);
-@@ -959,16 +1411,24 @@ namespace gpg::gal
-     Vk().vkGetPhysicalDeviceSurfaceFormatsKHR(mPhysical, swapChain.surface, &count, nullptr);
-     std::vector<VkSurfaceFormatKHR> formats(count);
-     Vk().vkGetPhysicalDeviceSurfaceFormatsKHR(mPhysical, swapChain.surface, &count, formats.data());
--    VkSurfaceFormatKHR chosen = formats.empty()
--      ? VkSurfaceFormatKHR{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR}
--      : formats.front();
--    for (const VkSurfaceFormatKHR& format : formats) {
--      if (format.format == VK_FORMAT_B8G8R8A8_UNORM && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
--        chosen = format;
-+    // B8G8R8A8_UNORM, the engine's back buffer format. Android client build: Android's window
-+    // surfaces have R8G8B8A8_UNORM instead. The back buffer target stays B8G8R8A8 for the engine;
-+    // CopyImage and ReadImageLevel put the channels in order.
-+    VkSurfaceFormatKHR chosen{
-+      formats.empty() ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
-+    };
-+    for (const VkFormat wanted : {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM}) {
-+      for (const VkSurfaceFormatKHR& format : formats) {
-+        if (
-+          chosen.format == VK_FORMAT_UNDEFINED && format.format == wanted &&
-+          format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
-+        ) {
-+          chosen = format;
-+        }
-       }
-     }
--    if (chosen.format != VK_FORMAT_B8G8R8A8_UNORM) {
--      ThrowError("DeviceVulkan.cpp", __LINE__, "the window surface has no B8G8R8A8_UNORM format");
-+    if (chosen.format == VK_FORMAT_UNDEFINED) {
-+      ThrowError("DeviceVulkan.cpp", __LINE__, "the window surface has neither B8G8R8A8_UNORM nor R8G8B8A8_UNORM");
-     }
-     Vk().vkGetPhysicalDeviceSurfacePresentModesKHR(mPhysical, swapChain.surface, &count, nullptr);
-     std::vector<VkPresentModeKHR> modes(count);
-@@ -1009,11 +1469,25 @@ namespace gpg::gal
-     info.imageColorSpace = chosen.colorSpace;
-     info.imageExtent = extent;
-     info.imageArrayLayers = 1U;
--    info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
--      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-+    // Android client build: only what the surface supports, the attachment always.
-+    info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-+      ((VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT) &
-+       capabilities.supportedUsageFlags);
-     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
--    info.preTransform = capabilities.currentTransform;
--    info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-+    // Android client build: the compositor turns the image with the display. currentTransform says
-+    // how the display stands against the panel's natural orientation (a phone's is portrait, the
-+    // game runs in landscape); a swap chain created with it promises the image is already turned,
-+    // and the engine draws upright.
-+    info.preTransform = ((capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0U)
-+      ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
-+      : capabilities.currentTransform;
-+    // Android client build: Android's surfaces have only INHERIT: the window says, and a SurfaceView
-+    // is opaque.
-+    info.compositeAlpha = ((capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0U)
-+      ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
-+      : static_cast<VkCompositeAlphaFlagBitsKHR>(
-+          capabilities.supportedCompositeAlpha & (~capabilities.supportedCompositeAlpha + 1U)
-+        );
-     info.clipped = VK_TRUE;
-     info.oldSwapchain = swapChain.swapchain;
-     VkSwapchainKHR created = VK_NULL_HANDLE;
-@@ -1039,6 +1513,11 @@ namespace gpg::gal
+@@ -1115,6 +1488,11 @@ namespace gpg::gal
      }
      swapChain.swapchain = created;
      swapChain.format = chosen.format;
@@ -628,161 +436,21 @@ index 215312f..fcf31c9 100644
 +    head.mHeight = extent.height;
      swapChain.extent = extent;
      swapChain.presentMode = mode;
-     Vk().vkGetSwapchainImagesKHR(mDevice, created, &count, nullptr);
-@@ -1055,7 +1534,14 @@ namespace gpg::gal
-     }
-     swapChain.hasImage = false;
-     swapChain.stale = false;
--    gpg::Logf("Vulkan: swap chain %ux%u, %u images, %s", extent.width, extent.height, count, modeName(mode));
-+    gpg::Logf(
-+      "Vulkan: swap chain %ux%u, %u images, %s, %s",
-+      extent.width,
-+      extent.height,
-+      count,
-+      (chosen.format == VK_FORMAT_B8G8R8A8_UNORM) ? "B8G8R8A8" : "R8G8B8A8",
-+      modeName(mode)
-+    );
-   }
- 
-   void DeviceVulkan::DestroySwapChain(
-@@ -1074,11 +1560,25 @@ namespace gpg::gal
-     swapChain.images.clear();
-     swapChain.hasImage = false;
-     if (!keepSurface && swapChain.surface != VK_NULL_HANDLE) {
--      Vk().vkDestroySurfaceKHR(mInstance, swapChain.surface, nullptr);
-+      vulkan::DestroyWindowSurface(mInstance, swapChain.surface);
-       swapChain.surface = VK_NULL_HANDLE;
-     }
-   }
- 
-+  void DeviceVulkan::WaitForSurface(
-+    SwapChain& swapChain
-+  )
-+  {
-+    // Android client build: the program can get here while the activity is in the back, and the
-+    // surface can go again before it is taken.
-+    VkResult result = VK_SUCCESS;
-+    do {
-+      vulkan::WaitForWindowSurface();
-+      swapChain.surface = vulkan::CreateWindowSurface(mInstance, swapChain.window, result);
-+    } while (result == VK_ERROR_SURFACE_LOST_KHR);
-+    CheckVk("DeviceVulkan.cpp", __LINE__, result);
-+  }
-+
-   void DeviceVulkan::CreateSwapChains(
-     const DeviceContext& context
-   )
-@@ -1093,7 +1593,21 @@ namespace gpg::gal
-         width = static_cast<std::uint32_t>(std::max<LONG>(client.right - client.left, 1));
-         height = static_cast<std::uint32_t>(std::max<LONG>(client.bottom - client.top, 1));
-       }
--      CreateSwapChain(mSwapChains[static_cast<std::size_t>(headIndex)], width, height);
-+      // Android client build: a surface that went since Setup took it (its activity waits for it
-+      // for 2 s) is waited out, as the first one was. Any other failure stands.
-+      SwapChain& swapChain = mSwapChains[static_cast<std::size_t>(headIndex)];
-+      for (;;) {
-+        try {
-+          CreateSwapChain(swapChain, width, height);
-+          break;
-+        } catch (const Error&) {
-+          if (vulkan::WindowSurfaceIsCurrent()) {
-+            throw;
-+          }
-+          DestroySwapChain(swapChain, false);
-+          WaitForSurface(swapChain);
-+        }
-+      }
-     }
-     VkSemaphoreCreateInfo semaphore{};
-     semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-@@ -1211,6 +1725,35 @@ namespace gpg::gal
-     return buffer;
-   }
- 
-+  std::vector<RenderTargetVulkan::Buffer> DeviceVulkan::BackBuffers(
-+    const SwapChain& swapChain
-+  )
-+  {
-+    RenderTargetVulkan::Buffer blank;
-+    blank.image.owned = false;
-+    blank.image.format = swapChain.format;
-+    blank.image.width = swapChain.extent.width;
-+    blank.image.height = swapChain.extent.height;
-+    blank.image.layout = VK_IMAGE_LAYOUT_UNDEFINED;
-+    std::vector<RenderTargetVulkan::Buffer> buffers;
-+    for (const VkImage image : swapChain.images) {
-+      RenderTargetVulkan::Buffer buffer = blank;
-+      buffer.image.image = image;
-+      VkImageViewCreateInfo view{};
-+      view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-+      view.image = image;
-+      view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-+      view.format = swapChain.format;
-+      view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U};
-+      CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkCreateImageView(mDevice, &view, nullptr, &buffer.view));
-+      buffers.push_back(buffer);
-+    }
-+    if (buffers.empty()) {
-+      buffers.push_back(blank);
-+    }
-+    return buffers;
-+  }
-+
-   void DeviceVulkan::CreateRenderTargets()
-   {
-     mHeadOutputContexts.clear();
-@@ -1220,34 +1763,11 @@ namespace gpg::gal
-       // The head keeps the size the window had when the device made it; a resize only remakes the swap chain.
-       swapChain.headWidth = swapChain.extent.width;
-       swapChain.headHeight = swapChain.extent.height;
--      VkFormatProperties properties{};
--      Vk().vkGetPhysicalDeviceFormatProperties(mPhysical, swapChain.format, &properties);
--      constexpr VkFormatFeatureFlags kBlit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+     swapChain.preTransform = info.preTransform;
+@@ -1431,7 +1809,11 @@ namespace gpg::gal
+       VkFormatProperties properties{};
+       Vk().vkGetPhysicalDeviceFormatProperties(mPhysical, swapChain.format, &properties);
+       constexpr VkFormatFeatureFlags kBlit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
 -      swapChain.scaled = gpg::gal::gVulkanScaledPresent && (properties.optimalTilingFeatures & kBlit) == kBlit;
--      std::vector<RenderTargetVulkan::Buffer> buffers;
--      if (swapChain.scaled) {
--        buffers.push_back(CreateColorTargetImage(swapChain.format, swapChain.headWidth, swapChain.headHeight));
--      }
--      for (const VkImage image : swapChain.images) {
--        if (swapChain.scaled) {
--          break;
--        }
--        RenderTargetVulkan::Buffer buffer;
--        buffer.image.image = image;
--        buffer.image.owned = false;
--        buffer.image.format = swapChain.format;
--        buffer.image.width = swapChain.extent.width;
--        buffer.image.height = swapChain.extent.height;
--        buffer.image.layout = VK_IMAGE_LAYOUT_UNDEFINED;
--        VkImageViewCreateInfo view{};
--        view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
--        view.image = image;
--        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
--        view.format = swapChain.format;
--        view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U};
--        CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkCreateImageView(mDevice, &view, nullptr, &buffer.view));
--        buffers.push_back(buffer);
--      }
-+      // Android client build: the head draws into the swap chain's images (ren_VulkanScaledPresent is
-+      // not taken). TestCooperativeLevel rebinds them when the surface comes and goes, a new size goes
-+      // through InitContext, and a phone saves the copy to the window's image each frame.
-+      swapChain.scaled = false;
-+      std::vector<RenderTargetVulkan::Buffer> buffers = BackBuffers(swapChain);
-       OutputContext& output = mHeadOutputContexts[headIndex];
-       auto* const target =
-         new RenderTargetVulkan(std::move(buffers), DXGI_FORMAT_B8G8R8A8_UNORM, static_cast<int>(headIndex));
-@@ -1361,9 +1881,7 @@ namespace gpg::gal
-     for (int headIndex = 0; headIndex < context->GetHeadCount(); ++headIndex) {
-       SwapChain& swapChain = mSwapChains[static_cast<std::size_t>(headIndex)];
-       swapChain.window = context->GetHead(static_cast<std::uint32_t>(headIndex)).mWindow;
--      VkResult result = VK_SUCCESS;
--      swapChain.surface = vulkan::CreateWindowSurface(mInstance, swapChain.window, result);
--      CheckVk("DeviceVulkan.cpp", __LINE__, result);
-+      WaitForSurface(swapChain);
-     }
-     PickPhysicalDevice(context->mAdapter);
-     CreateLogicalDevice();
-@@ -1373,13 +1891,15 @@ namespace gpg::gal
++      // Android client build: the head draws into the swap chain's images, not into ren_VulkanScaledPresent's own
++      // target, which a phone would copy into the window's image each frame. TestCooperativeLevel rebinds the images
++      // when the surface comes and goes, and a new size goes through InitContext.
++      swapChain.scaled =
++        !FAFRE_PLATFORM_ANDROID && gpg::gal::gVulkanScaledPresent && (properties.optimalTilingFeatures & kBlit) == kBlit;
+       std::vector<RenderTargetVulkan::Buffer> buffers;
+       if (swapChain.scaled) {
+         buffers.push_back(CreateColorTargetImage(swapChain.format, swapChain.headWidth, swapChain.headHeight));
+@@ -1569,13 +1951,15 @@ namespace gpg::gal
      CreateNullImages();
      CreateGpuDrivenObjects();
      CreateRayTracingObjects();
@@ -799,7 +467,7 @@ index 215312f..fcf31c9 100644
      CreateRenderTargets();
      gpg::Logf(
        "Vulkan: ready (%d head(s), effects through the FAF effect layer, %s SPIR-V, shader cache %s, vsync %s)",
-@@ -1421,20 +1941,13 @@ namespace gpg::gal
+@@ -1618,20 +2002,13 @@ namespace gpg::gal
  
      // Device-local heaps count as video memory, the rest as shared system
      // memory; the budget extension adds what the driver allows and uses now.
@@ -827,33 +495,7 @@ index 215312f..fcf31c9 100644
  
      if (!mSwapChains.empty()) {
        const SwapChain& swapChain = mSwapChains.front();
-@@ -1479,14 +1992,14 @@ namespace gpg::gal
-       info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-       info.commandBufferCount = 1U;
-       VkCommandBuffer buffer = VK_NULL_HANDLE;
--      CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkAllocateCommandBuffers(mDevice, &info, &buffer));
-+      CheckCommandBuffer(Vk().vkAllocateCommandBuffers(mDevice, &info, &buffer), __LINE__);
-       frame.buffers.push_back(buffer);
-     }
-     mCommands = frame.buffers[frame.used++];
-     VkCommandBufferBeginInfo begin{};
-     begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
--    CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkBeginCommandBuffer(mCommands, &begin));
-+    CheckCommandBuffer(Vk().vkBeginCommandBuffer(mCommands, &begin), __LINE__);
-     mViewportDirty = true;
-   }
- 
-@@ -1496,7 +2009,7 @@ namespace gpg::gal
-   )
-   {
-     EndRendering();
--    CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkEndCommandBuffer(mCommands));
-+    CheckCommandBuffer(Vk().vkEndCommandBuffer(mCommands), __LINE__);
- 
-     std::vector<VkSemaphoreSubmitInfo> waits;
-     std::vector<VkSemaphoreSubmitInfo> signals;
-@@ -1511,7 +2024,8 @@ namespace gpg::gal
+@@ -1725,7 +2102,8 @@ namespace gpg::gal
          semaphore.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
          waits.push_back(semaphore);
        }
@@ -863,25 +505,7 @@ index 215312f..fcf31c9 100644
          VkSemaphoreSubmitInfo semaphore{};
          semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
          semaphore.semaphore = swapChain.renderFinished[swapChain.acquired];
-@@ -1538,7 +2052,7 @@ namespace gpg::gal
-     submit.pCommandBufferInfos = &commands;
-     submit.signalSemaphoreInfoCount = static_cast<std::uint32_t>(signals.size());
-     submit.pSignalSemaphoreInfos = signals.data();
--    CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkQueueSubmit2(mQueue, 1U, &submit, VK_NULL_HANDLE));
-+    CheckCommandBuffer(Vk().vkQueueSubmit2(mQueue, 1U, &submit, VK_NULL_HANDLE), __LINE__);
-     frame.serial = serial;
-     // Waited once; later submissions of the frame need not wait again.
-     for (SwapChain& swapChain : mSwapChains) {
-@@ -1572,7 +2086,7 @@ namespace gpg::gal
-     info.semaphoreCount = 1U;
-     info.pSemaphores = &mTimeline;
-     info.pValues = &serial;
--    CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkWaitSemaphores(mDevice, &info, ~0ULL));
-+    CheckCommandBuffer(Vk().vkWaitSemaphores(mDevice, &info, ~0ULL), __LINE__);
-   }
- 
-   void DeviceVulkan::CollectCompleted()
-@@ -1609,8 +2123,8 @@ namespace gpg::gal
+@@ -1837,8 +2215,8 @@ namespace gpg::gal
      Frame& frame = mFrames[mFrameIndex];
      for (std::size_t index = 0U; index < mSwapChains.size(); ++index) {
        SwapChain& swapChain = mSwapChains[index];
@@ -892,320 +516,7 @@ index 215312f..fcf31c9 100644
          continue;
        }
        // A scaled head's swap chain follows the window: made again once it's out of date (only the window's
-@@ -1642,10 +2156,14 @@ namespace gpg::gal
-         }
-       } else if (result == VK_ERROR_OUT_OF_DATE_KHR && swapChain.scaled) {
-         swapChain.stale = true;
-+      } else if (result == VK_ERROR_DEVICE_LOST) {
-+        CheckVk("DeviceVulkan.cpp", __LINE__, result);
-       } else {
-         gpg::Warnf(
-           "Vulkan: acquiring head %u's image failed (%s)", static_cast<unsigned>(index), vulkan::ResultName(result)
-         );
-+        // Android client build: TestCooperativeLevel takes the next surface.
-+        swapChain.stale = true;
-       }
-     }
-   }
-@@ -1657,6 +2175,13 @@ namespace gpg::gal
-     return (swapChain < mSwapChains.size()) ? mSwapChains[swapChain].acquired : 0U;
-   }
- 
-+  bool DeviceVulkan::HasAcquiredImage(
-+    const std::uint32_t swapChain
-+  ) const noexcept
-+  {
-+    return swapChain < mSwapChains.size() && mSwapChains[swapChain].hasImage;
-+  }
-+
-   vulkan::UploadAllocation DeviceVulkan::AllocateUpload(
-     const VkDeviceSize bytes,
-     const VkDeviceSize alignment
-@@ -1713,6 +2238,23 @@ namespace gpg::gal
-     Vk().vkCmdPipelineBarrier2(mCommands, &dependency);
-   }
- 
-+  void DeviceVulkan::HostReadBarrier()
-+  {
-+    // A semaphore wait and coherent memory do not make a device's writes available to the host: a
-+    // phone's GPU may still hold them in caches that a submission's end does not flush.
-+    VkMemoryBarrier2 barrier{};
-+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
-+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-+    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
-+    barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
-+    VkDependencyInfo dependency{};
-+    dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-+    dependency.memoryBarrierCount = 1U;
-+    dependency.pMemoryBarriers = &barrier;
-+    Vk().vkCmdPipelineBarrier2(mCommands, &dependency);
-+  }
-+
-   void DeviceVulkan::UploadBuffer(
-     vulkan::TrackedBuffer& destination,
-     const VkDeviceSize offset,
-@@ -1879,9 +2421,17 @@ namespace gpg::gal
-     const std::uint32_t height = std::max(1U, destination.height >> level);
-     const std::uint32_t depth = std::max(1U, destination.depth >> level);
-     const dxgi::LevelLayout layout = dxgi::ComputeLevelLayout(format, width, height);
--    const VkDeviceSize bytes = static_cast<VkDeviceSize>(layout.ByteSize()) * depth;
-+    // Android client build: a BC level for an R8G8B8A8 image goes up as the texels a device with
-+    // BC textures would sample.
-+    const bool decoded = DecodedOnCpu(format, destination.format);
-+    const VkDeviceSize bytes =
-+      decoded ? static_cast<VkDeviceSize>(width) * height * 4U : static_cast<VkDeviceSize>(layout.ByteSize()) * depth;
-     const vulkan::UploadAllocation upload = AllocateUpload(bytes, 16U);
--    std::memcpy(upload.cpu, data, static_cast<std::size_t>(bytes));
-+    if (decoded) {
-+      imaging::DecodeBcLevel(format, data, layout.rowPitch, width, height, upload.cpu);
-+    } else {
-+      std::memcpy(upload.cpu, data, static_cast<std::size_t>(bytes));
-+    }
-     EndRendering();
-     TransitionForTransferWrite(destination);
-     VkBufferImageCopy region{};
-@@ -1905,10 +2455,13 @@ namespace gpg::gal
-     const std::uint32_t width = std::max(1U, source.width >> level);
-     const std::uint32_t height = std::max(1U, source.height >> level);
-     const dxgi::LevelLayout layout = dxgi::ComputeLevelLayout(format, width, height);
-+    // Android client build: BC data held as R8G8B8A8 comes back compressed again (lossy, as
-+    // D3DX would compress it).
-+    const bool decoded = DecodedOnCpu(format, source.format);
-     vulkan::TrackedBuffer readback;
-     VkBufferCreateInfo info{};
-     info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
--    info.size = layout.ByteSize();
-+    info.size = decoded ? static_cast<VkDeviceSize>(width) * height * 4U : layout.ByteSize();
-     info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-     CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkCreateBuffer(mDevice, &info, nullptr, &readback.buffer));
-     VkMemoryRequirements requirements{};
-@@ -1929,8 +2482,20 @@ namespace gpg::gal
-     Vk().vkCmdCopyImageToBuffer(
-       mCommands, source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1U, &region
-     );
-+    HostReadBarrier();
-     Submit(true, false);
--    bytes.assign(readback.memory.mapped, readback.memory.mapped + layout.ByteSize());
-+    if (decoded) {
-+      bytes.resize(layout.ByteSize());
-+      imaging::EncodeBcLevel(format, readback.memory.mapped, width, height, bytes.data(), layout.rowPitch);
-+    } else {
-+      bytes.assign(readback.memory.mapped, readback.memory.mapped + layout.ByteSize());
-+    }
-+    // Android client build: an R8G8B8A8 back buffer read as the engine's B8G8R8A8.
-+    if (OtherChannelOrder(source.format, vulkan::ToVulkanTexture(format).format)) {
-+      for (std::size_t pixel = 0U; pixel + 3U < bytes.size(); pixel += 4U) {
-+        std::swap(bytes[pixel], bytes[pixel + 2U]);
-+      }
-+    }
-     Vk().vkDestroyBuffer(mDevice, readback.buffer, nullptr);
-     mMemory.Free(readback.memory);
-   }
-@@ -1942,6 +2507,10 @@ namespace gpg::gal
-   )
-   {
-     const std::lock_guard<std::recursive_mutex> lock(mMutex);
-+    // Android client build: a back buffer without a surface (TestCooperativeLevel) has no image.
-+    if (source.image == VK_NULL_HANDLE) {
-+      ThrowError("DeviceVulkan.cpp", __LINE__, "the back buffer has no surface");
-+    }
-     image.Allocate(format, source.width, source.height, source.mipLevels, source.layers);
-     for (std::uint32_t layer = 0U; layer < source.layers; ++layer) {
-       for (std::uint32_t level = 0U; level < source.mipLevels; ++level) {
-@@ -2003,6 +2572,13 @@ namespace gpg::gal
-     }
-     auto* const target = static_cast<RenderTargetVulkan*>(outputContext_.surface.get());
-     RenderTargetVulkan::Buffer& buffer = target->Current();
-+    // Android client build: a back buffer without a surface (TestCooperativeLevel) has no image,
-+    // and what would draw into it draws into none, as a lost Direct3D 9 device's draws do nothing.
-+    if (buffer.view == VK_NULL_HANDLE) {
-+      format = VK_FORMAT_UNDEFINED;
-+      image = nullptr;
-+      return VK_NULL_HANDLE;
-+    }
-     format = buffer.image.format;
-     image = &buffer.image;
-     width = buffer.image.width;
-@@ -2295,12 +2871,27 @@ namespace gpg::gal
-     } else {
-       ThrowError("DeviceVulkan.cpp", __LINE__, "invalid source specified for texture data");
-     }
--    const vulkan::TextureFormat format = vulkan::ToVulkanTexture(dxgiFormat);
-+    vulkan::TextureFormat format = vulkan::ToVulkanTexture(dxgiFormat);
-     if (format.format == VK_FORMAT_UNDEFINED) {
-       char message[128]{};
-       std::snprintf(message, sizeof(message), "unsupported texture format (DXGI %d)", static_cast<int>(dxgiFormat));
-       ThrowError("DeviceVulkan.cpp", __LINE__, message);
-     }
-+    // Android client build: a device without BC textures (CreateLogicalDevice) cannot sample one.
-+    // BC1 to BC3, the game's DXT1 to DXT5, are held as R8G8B8A8 there and decoded on the CPU as
-+    // they go up (UploadImageLevel); the engine still sees the BC format.
-+    if (dxgi::IsBlockCompressed(dxgiFormat) && !mBcTextures) {
-+      const bool srgb = dxgiFormat == DXGI_FORMAT_BC1_UNORM_SRGB || dxgiFormat == DXGI_FORMAT_BC2_UNORM_SRGB ||
-+        dxgiFormat == DXGI_FORMAT_BC3_UNORM_SRGB;
-+      if (depth == 1U && DecodedOnCpu(dxgiFormat, srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM)) {
-+        format.format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
-+      } else {
-+        char message[640]{};
-+        std::snprintf(message, sizeof(message), "texture %s is BC compressed (DXGI %d), which this device cannot sample",
-+                      context->location_.c_str(), static_cast<int>(dxgiFormat));
-+        ThrowError("DeviceVulkan.cpp", __LINE__, message);
-+      }
-+    }
- 
-     vulkan::TrackedImage tracked;
-     VkImageCreateInfo info{};
-@@ -2486,10 +3077,26 @@ namespace gpg::gal
-     const bool scale
-   )
-   {
-+    // Android client build: a back buffer without a surface (TestCooperativeLevel) has no image.
-+    if (source.image == VK_NULL_HANDLE || destination.image == VK_NULL_HANDLE) {
-+      return;
-+    }
-     EndRendering();
-     Transition(source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-     TransitionForTransferWrite(destination);
--    if (!scale) {
-+    if (!scale && OtherChannelOrder(source.format, destination.format)) {
-+      // Android client build: the same pixels in another channel order (an R8G8B8A8 back buffer,
-+      // CreateSwapChain). vkCmdCopyImage copies bits, a blit converts. Only GetRenderTargetData
-+      // gets here, with no rects: StretchRect stretches between two formats.
-+      VkImageBlit region{};
-+      region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U};
-+      region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U};
-+      region.srcOffsets[1] = {static_cast<std::int32_t>(std::min(source.width, destination.width)),
-+                              static_cast<std::int32_t>(std::min(source.height, destination.height)), 1};
-+      region.dstOffsets[1] = region.srcOffsets[1];
-+      Vk().vkCmdBlitImage(mCommands, source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination.image,
-+                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &region, VK_FILTER_NEAREST);
-+    } else if (!scale) {
-       VkImageCopy region{};
-       region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U};
-       region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U};
-@@ -2770,6 +3377,11 @@ namespace gpg::gal
-     Vk().vkDeviceWaitIdle(mDevice);
-     CollectCompleted();
-     for (std::size_t headIndex = 0U; headIndex < mSwapChains.size(); ++headIndex) {
-+      // Android client build: a head without a surface gets its swap chain from TestCooperativeLevel,
-+      // and so does one whose surface has gone by now: the engine's things do not wait for it.
-+      if (mSwapChains[headIndex].surface == VK_NULL_HANDLE) {
-+        continue;
-+      }
-       Head& head = mDeviceContext.GetHead(static_cast<std::uint32_t>(headIndex));
-       std::uint32_t width = head.mWidth;
-       std::uint32_t height = head.mHeight;
-@@ -2779,7 +3391,12 @@ namespace gpg::gal
-         width = static_cast<std::uint32_t>(std::max<LONG>(client.right - client.left, 1));
-         height = static_cast<std::uint32_t>(std::max<LONG>(client.bottom - client.top, 1));
-       }
--      CreateSwapChain(mSwapChains[headIndex], width, height);
-+      try {
-+        CreateSwapChain(mSwapChains[headIndex], width, height);
-+      } catch (const Error& error) {
-+        gpg::Warnf("Vulkan: head %u's swap chain failed (%s)", static_cast<unsigned>(headIndex), error.what());
-+        DestroySwapChain(mSwapChains[headIndex], false);
-+      }
-     }
-     // The acquire semaphores of the old images may be signalled: start the frame over.
-     Submit(true, false);
-@@ -2793,9 +3410,93 @@ namespace gpg::gal
-     Reset(&mDeviceContext);
-   }
- 
-+  void DeviceVulkan::RebindBackBuffer(const std::size_t headIndex)
-+  {
-+    auto* const target = static_cast<RenderTargetVulkan*>(mHeadOutputContexts[headIndex].surface.get());
-+    for (RenderTargetVulkan::Buffer& buffer : target->Buffers()) {
-+      Retire(buffer.image, buffer.view);
-+    }
-+    target->Buffers() = BackBuffers(mSwapChains[headIndex]);
-+  }
-+
-+  void DeviceVulkan::ReleaseSurface(const std::size_t headIndex)
-+  {
-+    SwapChain& swapChain = mSwapChains[headIndex];
-+    // The target gives up the images. What is recorded goes to the GPU, unshown, and with it go the views.
-+    swapChain.images.clear();
-+    swapChain.hasImage = false;
-+    RebindBackBuffer(headIndex);
-+    Submit(true, false);
-+    Vk().vkDeviceWaitIdle(mDevice);
-+    DestroySwapChain(swapChain, false);
-+  }
-+
-+  bool DeviceVulkan::AttachSurface(const std::size_t headIndex)
-+  {
-+    SwapChain& swapChain = mSwapChains[headIndex];
-+    std::string failure; // on a surface that is there: one that went is only waited for
-+    VkResult result = VK_SUCCESS;
-+    swapChain.surface = vulkan::CreateWindowSurface(mInstance, swapChain.window, result);
-+    if (swapChain.surface != VK_NULL_HANDLE) {
-+      try {
-+        CreateSwapChain(swapChain, swapChain.extent.width, swapChain.extent.height);
-+        RebindBackBuffer(headIndex);
-+        mSurfaceFailingSince = 0U;
-+        return true;
-+      } catch (const Error& error) {
-+        if (vulkan::WindowSurfaceIsCurrent()) {
-+          failure = error.what();
-+        }
-+        DestroySwapChain(swapChain, false);
-+      }
-+    } else if (result != VK_ERROR_SURFACE_LOST_KHR) {
-+      failure = vulkan::ResultName(result);
-+    }
-+
-+    // A surface that stays and refuses would leave a black screen over a running game, with nobody
-+    // told. It gets a moment, as it can be on its way out.
-+    constexpr DWORD kSurfaceFailureMilliseconds = 5000U;
-+    const DWORD now = ::GetTickCount();
-+    if (failure.empty()) {
-+      mSurfaceFailingSince = 0U;
-+    } else if (mSurfaceFailingSince == 0U) {
-+      mSurfaceFailingSince = now;
-+      gpg::Warnf("Vulkan: head %u's surface failed (%s)", static_cast<unsigned>(headIndex), failure.c_str());
-+    } else if (now - mSurfaceFailingSince > kSurfaceFailureMilliseconds) {
-+      gpg::Die("Vulkan: head %u's surface failed (%s)", static_cast<unsigned>(headIndex), failure.c_str());
-+    }
-+    return false;
-+  }
-+
-   int DeviceVulkan::TestCooperativeLevel()
-   {
--    return 0;
-+    // Android client build: the activity's surface comes and goes, where a Windows program's window
-+    // stays. A head lets go of a surface that went at a frame's edge, as here, and stands on the
-+    // next one as soon as there is one. Until then the engine sees a lost device, as Direct3D 9's
-+    // when the display is taken from it. Vulkan loses nothing but the swap chain, so nothing of the
-+    // engine's is made anew when the new images are of the old size: Reset is for a new size, which
-+    // the head has by then (CreateSwapChain), for Paint's InitContext to lay everything out by.
-+    const std::lock_guard<std::recursive_mutex> lock(mMutex);
-+    bool attached = false;
-+    bool resized = false;
-+    for (std::size_t headIndex = 0U; headIndex < mSwapChains.size(); ++headIndex) {
-+      SwapChain& swapChain = mSwapChains[headIndex];
-+      if (swapChain.surface != VK_NULL_HANDLE && (swapChain.stale || !vulkan::WindowSurfaceIsCurrent())) {
-+        ReleaseSurface(headIndex);
-+      }
-+      if (swapChain.surface == VK_NULL_HANDLE) {
-+        const VkExtent2D previous = swapChain.extent;
-+        if (!AttachSurface(headIndex)) {
-+          return 2;
-+        }
-+        attached = true;
-+        resized = resized || previous.width != swapChain.extent.width || previous.height != swapChain.extent.height;
-+      }
-+    }
-+    if (attached) {
-+      AcquireNextImages();
-+    }
-+    return resized ? 1 : 0;
-   }
- 
-   void DeviceVulkan::BeginScene() {}
-@@ -2818,7 +3519,7 @@ namespace gpg::gal
+@@ -3383,7 +3761,7 @@ namespace gpg::gal
    void DeviceVulkan::DumpBackBufferIfDue()
    {
      static const char* const directory = std::getenv("FAF_GAL_DUMP_DIR");
@@ -1213,8 +524,8 @@ index 215312f..fcf31c9 100644
 +    if (directory == nullptr || directory[0] == 0 || mHeadOutputContexts.empty() || !ImageIsDrawn(0U)) {
        return;
      }
-     static const DWORD interval = [] {
-@@ -2844,6 +3545,12 @@ namespace gpg::gal
+     // FAF_GAL_DUMP_MS (diagnostics): an interval in milliseconds, which also numbers the files 0, 1, 2, ... instead of
+@@ -3423,6 +3801,12 @@ namespace gpg::gal
      WriteBmp(path, image);
    }
  
@@ -1227,7 +538,7 @@ index 215312f..fcf31c9 100644
    void DeviceVulkan::LogMemoryIfDue()
    {
      // Diagnostics: with FAF_GAL_MEMORY_LOG=<seconds>, as Direct3D 12 logs it.
-@@ -2872,7 +3579,18 @@ namespace gpg::gal
+@@ -3451,7 +3835,18 @@ namespace gpg::gal
    {
      const std::lock_guard<std::recursive_mutex> lock(mMutex);
      ++mFrameNumber;
@@ -1247,7 +558,7 @@ index 215312f..fcf31c9 100644
      {
        static const long start = [] {
          const char* const value = std::getenv("FAF_GAL_TRACE_START");
-@@ -2889,10 +3607,11 @@ namespace gpg::gal
+@@ -3468,10 +3863,11 @@ namespace gpg::gal
      LogMemoryIfDue();
  
      for (std::size_t index = 0U; index < mHeadOutputContexts.size(); ++index) {
@@ -1261,7 +572,7 @@ index 215312f..fcf31c9 100644
        vulkan::TrackedImage& head =
          static_cast<RenderTargetVulkan*>(mHeadOutputContexts[index].surface.get())->Current().image;
        if (swapChain.scaled) {
-@@ -2906,7 +3625,9 @@ namespace gpg::gal
+@@ -3485,7 +3881,9 @@ namespace gpg::gal
  
      for (std::size_t index = 0U; index < mSwapChains.size(); ++index) {
        SwapChain& swapChain = mSwapChains[index];
@@ -1272,7 +583,7 @@ index 215312f..fcf31c9 100644
          continue;
        }
        VkPresentInfoKHR present{};
-@@ -2917,15 +3638,22 @@ namespace gpg::gal
+@@ -3496,6 +3894,9 @@ namespace gpg::gal
        present.pSwapchains = &swapChain.swapchain;
        present.pImageIndices = &swapChain.acquired;
        const VkResult result = Vk().vkQueuePresentKHR(mQueue, &present);
@@ -1280,12 +591,9 @@ index 215312f..fcf31c9 100644
 +      static_cast<RenderTargetVulkan*>(mHeadOutputContexts[index].surface.get())->Current().image.layout = VK_IMAGE_LAYOUT_UNDEFINED;
 +      swapChain.hasImage = false;
        if (result == VK_ERROR_DEVICE_LOST) {
-         CheckVk("DeviceVulkan.cpp", __LINE__, result);
+         CheckFrame(__LINE__, result, "presenting");
        } else if (swapChain.scaled && (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)) {
-         swapChain.stale = true;
-       } else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
-+        swapChain.stale = true;
-         static int logged = 0;
+@@ -3508,6 +3909,9 @@ namespace gpg::gal
          if (logged++ < 8) {
            gpg::Warnf("Vulkan: present of head %u: %s", static_cast<unsigned>(index), vulkan::ResultName(result));
          }
@@ -1295,19 +603,10 @@ index 215312f..fcf31c9 100644
        }
      }
  
-@@ -2935,7 +3663,7 @@ namespace gpg::gal
-     Frame& frame = mFrames[mFrameIndex];
-     WaitForSerial(frame.serial);
-     CollectCompleted();
--    CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkResetCommandPool(mDevice, frame.pool, 0U));
-+    CheckCommandBuffer(Vk().vkResetCommandPool(mDevice, frame.pool, 0U), __LINE__);
-     frame.used = 0U;
-     for (VkDescriptorPool pool : frame.descriptorPools) {
-       Vk().vkResetDescriptorPool(mDevice, pool, 0U);
-@@ -2948,15 +3676,58 @@ namespace gpg::gal
-     frame.gpuPool = 0U;
-     AcquireNextImages();
+@@ -3531,15 +3935,58 @@ namespace gpg::gal
+     // The next frame's command buffer first: whatever the acquire meets, the frame records into one that is begun.
      BeginCommandBuffer();
+     AcquireNextImages();
 -    if (mSkippedDraws != 0U) {
 -      static int logged = 0;
 -      if (logged++ < 10) {
@@ -1369,7 +668,7 @@ index 215312f..fcf31c9 100644
    }
  
    void DeviceVulkan::SetCursor(
-@@ -3395,6 +4166,24 @@ namespace gpg::gal
+@@ -3978,6 +4425,24 @@ namespace gpg::gal
      bound.valid = bound.vertexShader != nullptr && bound.vertexShader->succeeded &&
        (bound.pixelShader == nullptr || bound.pixelShader->succeeded) && (!tessellated || mTessellationSupported) &&
        (bound.hullShader == nullptr || (bound.hullShader->succeeded && bound.domainShader->succeeded));
@@ -1394,17 +693,7 @@ index 215312f..fcf31c9 100644
  
      ProgramState& state = StateFor(program);
      effects::ParameterStore& parameters = program.Parameters();
-@@ -3615,7 +4404,8 @@ namespace gpg::gal
-     const effects::SpirvInterface& vertexInterface = InterfaceOf(*vertex);
-     const effects::SpirvInterface& pixelInterface = InterfaceOf(entry);
-     std::map<std::uint32_t, std::uint32_t> locations;
--    std::uint32_t spare = 31U;
-+    // Android client build: from the device's last location, as a phone may have fewer than 32.
-+    std::uint32_t spare = mProperties.limits.maxFragmentInputComponents / 4U - 1U;
-     for (const effects::SpirvInterfaceVariable& input : pixelInterface.inputs) {
-       if (input.builtIn) {
-         continue;
-@@ -3743,6 +4533,19 @@ namespace gpg::gal
+@@ -4327,6 +4792,19 @@ namespace gpg::gal
        mPipelineMemo.Store(inputs, found->second);
        return found->second;
      }
@@ -1424,7 +713,7 @@ index 215312f..fcf31c9 100644
      // Engine addition (ren_AsyncPipelines): one a worker is building is taken once it is done; until then the draw
      // is skipped.
      const bool defer = PipelinesMayDefer();
-@@ -3752,15 +4555,26 @@ namespace gpg::gal
+@@ -4336,15 +4814,26 @@ namespace gpg::gal
          mPipelineDeferred = true;
          return VK_NULL_HANDLE;
        }
@@ -1439,15 +728,15 @@ index 215312f..fcf31c9 100644
 +        return VK_NULL_HANDLE;
 +      }
 +      return (end == PipelineBuildEnd::kBuilt) ? built : VK_NULL_HANDLE;
-+    }
+     }
+-    if (defer && mPendingPipelines.size() >= kMaxPendingPipelines) {
+-      CollectFinishedPipelines(mPendingPipelines, mPipelines); // finished builds free their slots
 +    // One the driver refused for want of memory waits for its next try, and its last try is made in place.
 +    const PipelineRetries::Turn turn = gPipelineRetries.TurnOf(key.Key(), PipelineRetries::Clock::now());
 +    if (turn == PipelineRetries::Turn::kWaiting) {
 +      mPipelineDeferred = defer;
 +      return VK_NULL_HANDLE;
-     }
--    if (defer && mPendingPipelines.size() >= kMaxPendingPipelines) {
--      CollectFinishedPipelines(mPendingPipelines, mPipelines); // finished builds free their slots
++    }
 +    const bool deferBuild = defer && turn != PipelineRetries::Turn::kLast;
 +    if (deferBuild && mPendingPipelines.size() >= kMaxPendingPipelines) {
 +      SettleFinishedPipelines(mPendingPipelines, keep); // finished builds free their slots
@@ -1457,17 +746,7 @@ index 215312f..fcf31c9 100644
        mPipelineDeferred = true;
        return VK_NULL_HANDLE; // the workers are busy: asked again next frame
      }
-@@ -3877,7 +4691,8 @@ namespace gpg::gal
-     raster.depthBiasEnable =
-       (rasterizer.depthBias != 0 || rasterizer.slopeScaledDepthBias != 0.0f) ? VK_TRUE : VK_FALSE;
-     raster.depthBiasConstantFactor = static_cast<float>(rasterizer.depthBias);
--    raster.depthBiasClamp = rasterizer.depthBiasClamp;
-+    // Android client build: without the feature a pipeline's clamp has to be 0.
-+    raster.depthBiasClamp = mDepthBiasClamp ? rasterizer.depthBiasClamp : 0.0f;
-     raster.depthBiasSlopeFactor = rasterizer.slopeScaledDepthBias;
-     raster.lineWidth = 1.0f;
-     VkPipelineMultisampleStateCreateInfo multisample{};
-@@ -3951,7 +4766,7 @@ namespace gpg::gal
+@@ -4535,7 +5024,7 @@ namespace gpg::gal
      info.pColorBlendState = &colorBlend;
      info.pDynamicState = &dynamic;
      info.layout = EffectPipelineLayout();
@@ -1476,7 +755,7 @@ index 215312f..fcf31c9 100644
        // The job owns copies of every structure the create info points at (the shader modules are the device's and
        // outlive it: teardown collects pending jobs first). The pipeline cache synchronizes itself.
        struct Job
-@@ -4019,40 +4834,57 @@ namespace gpg::gal
+@@ -4603,40 +5092,57 @@ namespace gpg::gal
        const PFN_vkCreateGraphicsPipelines create = Vk().vkCreateGraphicsPipelines;
        const VkDevice device = mDevice;
        const VkPipelineCache cache = mPipelineCache;
@@ -1562,7 +841,7 @@ index 215312f..fcf31c9 100644
    }
  
    void DeviceVulkan::CollectPendingPipelines() noexcept
-@@ -4065,6 +4897,44 @@ namespace gpg::gal
+@@ -4649,6 +5155,44 @@ namespace gpg::gal
      mPendingPipelines.clear();
    }
  
@@ -1607,7 +886,7 @@ index 215312f..fcf31c9 100644
    bool DeviceVulkan::PrepareDraw(
      const std::uint32_t topologyToken,
      const bool indexed
-@@ -4081,6 +4951,11 @@ namespace gpg::gal
+@@ -4670,6 +5214,11 @@ namespace gpg::gal
      if (mPass.hullShader != nullptr) {
        // A tessellated pass draws each triangle of a list as one 3-point patch.
        if (topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) {
@@ -1619,7 +898,7 @@ index 215312f..fcf31c9 100644
          ++mSkippedDraws;
          return false;
        }
-@@ -4142,8 +5017,14 @@ namespace gpg::gal
+@@ -4731,8 +5280,14 @@ namespace gpg::gal
      mPipelineDeferred = false;
      const VkPipeline pipeline = PipelineFor(mPass, topology);
      if (pipeline == VK_NULL_HANDLE) {

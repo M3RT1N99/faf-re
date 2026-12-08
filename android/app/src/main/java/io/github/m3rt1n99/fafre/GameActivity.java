@@ -70,7 +70,7 @@ public final class GameActivity extends SDLActivity {
     /**
      * Tests' extras (am start --ef, --es, --ez): the HUD's factor in place of the screen's, as the emulator keeps its own
      * millimetres at another size; more of the engine's arguments, as one string; BC textures decoded on the CPU, as on
-     * a phone's GPU without them, also on one with them (android/native/patches/README.md, DeviceVulkan.cpp).
+     * a phone's GPU without them, also on one with them (the engine's FAF_GAL_NO_BC, DeviceVulkan.cpp).
      */
     private static final String EXTRA_HUD_SCALE = "hudScale";
     private static final String EXTRA_ARGUMENTS = "arguments";
@@ -433,7 +433,7 @@ public final class GameActivity extends SDLActivity {
             Os.setenv("FAF_TOUCH", TouchScheme.of(this) == TouchScheme.GRIFF ? "griff" : "mouse", true);
             Os.setenv("FAF_SCREEN_MM", String.format(Locale.ROOT, "%.2f", screenShortSideMm()), true);
             if (getIntent().getBooleanExtra(EXTRA_BC_ON_CPU, false)) {
-                Os.setenv("FAF_VULKAN_BC_ON_CPU", "1", true);
+                Os.setenv("FAF_GAL_NO_BC", "1", true);
             }
         } catch (ErrnoException e) {
             throw GameStart.Failure.environment(e.getMessage());

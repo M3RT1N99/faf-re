@@ -4,7 +4,7 @@ The engine for Android, and the game client on top of it, without changing a fil
 The engine's own tree (`src/`, `cmake/`, the root `CMakeLists.txt`) stays as the repository has
 it, and so does its Windows build. Everything Android needs beyond it is in this folder.
 
-The client is the engine's own POSIX client, the one `cmake/FafLinuxClient.cmake` builds for Linux:
+The client is the engine's own POSIX client, the one `cmake/FafPosixClient.cmake` builds for Linux:
 the window, the input and the sound on SDL3 (`src/platform/sdl`, `src/platform/posix`), the main loop
 on the application shell (`src/platform/shell`), the renderer on Vulkan. This build makes the same
 files with the NDK, with the same dependencies at the same pins, and adds what Android needs and
@@ -26,13 +26,13 @@ and Mbed TLS) come with the configure, from the same script.
 ## How it fits together
 
 `CMakeLists.txt` adds the repository's root project as a subproject. With an Android toolchain
-that project builds the headless simulation and the sim-math tests (`cmake/FafLinux.cmake`), as
+that project builds the headless simulation and the sim-math tests (`cmake/FafPosix.cmake`), as
 the repository's own `android-*-release` presets do. On top of it come the client's targets:
 
 | Target | What |
 |---|---|
 | `faf_sim_patched` | The simulation's files that `patches/` changes, compiled from their patched copies with `faf_sim`'s settings; `libfafgame.so` takes `faf_sim`'s objects but those |
-| `faf_client` | The client's files as `cmake/FafLinuxClient.cmake` chooses them, the POSIX client's platform files (`Win32WindowPosix`, `XactOverFact`, `WindowSdlPosix`, `SdlMovieSink`, `GdiOverFreeType`) and its entry (`ClientMainPosix`), with this folder's `src` |
+| `faf_client` | The client's files as `cmake/FafPosixClient.cmake` chooses them, the POSIX client's platform files (`Win32WindowPosix`, `XactOverFact`, `WindowSdlPosix`, `SdlMovieSink`, `GdiOverFreeType`) and its entry (`ClientMainPosix`), with this folder's `src` |
 | `faf_client_dxc` | `platform/posix/dxc/DxcGlue.cpp`, the one file on DXC's own headers |
 | `faf_client_imaging`, `faf_directxtex_android` | The engine's texture codec on DirectXTex's CPU code and stb, as the Linux client builds them |
 | `faf_movie_player` | The engine's movie player, whose decoder is on FFmpeg's headers |
@@ -48,7 +48,7 @@ the repository's own `android-*-release` presets do. On top of it come the clien
 | `faf_net_tests` | The engine's network transport on `platform::net` (`tests/net`), with the simulation's objects, linked statically |
 | `faf_jobstream_tests` | The patched sim job stream's `FinishAll` (`tests/sim`), with the simulation's objects, linked statically |
 | `faf_netlink_tests` | Upstream's tests of the game's own peer links (`../../tests/netlink`), linked statically |
-| `faf_shell_tests` | The patched shell's rule for a key-down a handler took (`tests/shell`), linked statically |
+| `faf_shell_tests` | The shell's rule for a key-down a handler took, with the patch's end of it at the key-up (`tests/shell`), linked statically |
 | `faf_gal_tests` | The patched `PipelineDefer.h`: the deferred pipelines' slots, their retries, the worker, the pipeline cache's saves and the start held for its pipelines (`tests/gal`), with upstream's tests of the header, linked statically |
 
 The client's objects are compiled with the simulation's settings (`faf_sim_settings`) and the engine's
@@ -64,6 +64,7 @@ registers SDL's native methods, SDL's `Java_*` methods, the engine's `SDL_main` 
 | File | What |
 |---|---|
 | `src/app/GameMainAndroid.cpp` | The app's entry, `FafGameMain`, which the game's activity names to SDL: SDL's hints for a game on a phone (the program goes on in the back; landscape; no screen keyboard by itself), the program's path as `argv[0]` and `/vulkan` after it (the one renderer the engine has here, which the Graphics API option's `auto` would try only after Direct3D 12), the least display mode for a screen below 1024 x 768, the engine's main thread with the Windows program's 4 MB stack, and the process's end with the program; the report's lines (`FAF_GAME_REPORT`), each with the ms since the program began (none on the app's lines from before it, as on the start's preparation's), with the engine's lines a tester needs: the GPU, each swap chain, how BC textures are sampled, the sound's output or its failure to start |
+| `src/app/OnlineLauncherAndroid.cpp` | The in-game launcher's service (`moho/app/OnlineLauncher.h`) that does nothing, in place of the launcher's files, which need `faf_online`: FAF's sign-in, its lobby and the downloads are the FAF client app's on Android, and the app starts the game with `/nolauncher`, which shows FAF's main menu |
 | `src/app/ScreenKeyboardAndroid.cpp` | The phone's keyboard for FAF's text fields: SDL's, shown when a finger's press lands on a text field (the lobby's chat, a profile's name, the console's line; the host's presses too, `FingerPressed`) or FAF's Menu tab asks for it; it asks for plain keys (`TYPE_NULL`), which a keyboard that sends keys for them types as a keyboard does (one that commits text instead, as AOSP's does for most characters, still closes the console that its grave accent opens: `patches/README.md`, Shell.cpp), Back hides it before Back is Esc again, Enter goes to the game and then hides it. It watches SDL's events through the window layer's hook for the developer windows, which Android, with its one window, never makes |
 | `src/app/SoundAndroid.cpp` | The game's sound follows the activity and Android's audio focus, which the activity asks for: SDL's own pause of its output (`AAUDIO_PauseDevices`, `OPENSLES_PauseDevices`: the stream under the game's sound and a movie's, and with their patch the streams SDL builds while it lasts) in the back and while another app has the focus, on SDL's main thread; the report says when it pauses and when it plays again |
 | `src/app/GameJniAndroid.cpp` | The natives of the app's `Game` class on SDL's activity: the activity's front and its audio focus; for `NetworkGameService` whether a UDP connector has its socket open (`NET_OpenUDPConnectors`, the patched `CNetUDPConnector.cpp`) or a peer link of the game's own is up (`NET_PeerTransportsActive`, see The network), whether a game is playing (`UI_GamePlaying`) and whether its session is a replay's (`REPLAY_SessionIsReplay`, the patched `ReplayTimeline.cpp`); the app's lines in the report |
@@ -75,8 +76,7 @@ registers SDL's native methods, SDL's `Java_*` methods, the engine's `SDL_main` 
 | `src/host/MenuFingers.cpp` | What FAF's UI and the touch layer tell each other about the fingers in the menus: the page, whose the fingers are, the HUD's factor, what to bring into view (`FafreSetPage`, `FafreSetFingers`, `FafreSetHud`, `FafreShowLines`), a list's share of a finger's drag, and FAF's Menu tab's Keyboard (`FafreKeyboard`) on SDL's keyboard; the layer hears what is new in a task of its own (`menufingers::SetListener`) |
 | `src/host/FingerInput.cpp` | A finger's input as a mouse's (`fingerinput::Tap`, `PressNear`, `MouseMove`, `PointerLeave` and the rest), as tasks on the program's thread: a tap goes to the small control it meant, a finger's press in build mode only puts the ghost (`host::Install`), the pointer leaves when no finger is on the glass |
 | `src/host/FingersSdl.cpp` | The fingers on SDL's events: SDL's `SDL_EVENT_FINGER_*`, in the host's hook before the engine translates them, go to the touch layer (`src/touch`), a game's to `TouchInput` (the scheme Griff or a finger as the mouse) and the menus' to `PageInput`; what those give goes to `FingerInput.cpp`, `GriffInput.h` and `MenuFingers.cpp`, the program's words come back to the layer, and a finger on Griff's pieces in FAF's UI (`griffhud.lua`: Box, Plus, the undo's button, the draft's tick and cross) is the piece's. While the layer takes fingers SDL makes no mouse of a finger (`SDL_HINT_TOUCH_MOUSE_EVENTS`), whose place the engine would read besides the events; a mouse, a pen and the keyboards keep SDL's way. SDL gives a touch event's moved fingers one motion each and a palm the system took back as a lift: the activity marks both in SDL's queue (`GameSurface`, `Game.fingersMoved`, `Game.palm`), so that the gestures take a move's fingers together and forget a palm, as the Java layer did. The scheme is the activity's (`FAF_TOUCH`, its millimetre `FAF_SCREEN_MM`), and FAF's Lua or console switches it at run time (`FafreSetTouch`). A page FAF's Lua declares (`MenuFingers.cpp`) is drawn larger: the layer gives the engine `PageView`'s mapping as the UI's view (`UI_SetView`, the patched `CD3DPrimBatcher.cpp`), and fingers, a mouse on the page and its wheel go back through it; the page keeps the text field typed into above the keyboard, whose share of the screen the activity's insets say (`Game.keyboardCovers`) and SDL's keyboard events otherwise. The bar in FAF's UI (`fafre/bar.lua`) undoes that view (`FafreView`), asks for the scheme and the millimetre (`FafreTouch`) and turns its toggles over (`FafreTouchBar`: *Order* swaps the buttons, *Del* makes a tap delete the queued order under it, and on FAF's UI a click, *Shift* and *Ctrl* stay down), which hold while a game has the fingers |
-| `src/gal/VulkanSurfaceAndroid.cpp` | The Vulkan backend's platform unit (`VulkanSurface.h`) on SDL, in place of `VulkanSurface.cpp`: the surface from `SDL_Vulkan_CreateSurface`, and for the patched `DeviceVulkan.cpp` the surface's coming and going (see The surface) |
-| `src/gal/BlockCompressionAndroid.cpp` | BC1-3 on the CPU, with WARP's decode, for GPUs without BC (`patches/README.md`), and an encoder after D3DX's |
+| `src/gal/VulkanSurfaceAndroid.cpp` | The Vulkan backend's platform unit (`VulkanSurface.h`) on SDL, in place of `VulkanSurface.cpp`: the surface from `SDL_Vulkan_CreateSurface`, its coming and going (see The surface), and for the patched `DeviceVulkan.cpp` each frame with draws that went out |
 | `include/DirectXTexAndroid.h` | `aligned_alloc` for DirectXTex below Android 9: this build is for API 26 (`cmake/toolchains/android-pins.cmake`) |
 
 `src/host` is the touch schemes' half in the engine, which the earlier host (the Win32 message layer of
@@ -118,10 +118,11 @@ the program, its HID manager included.
 The engine's window is SDL's; on Android it is the activity's surface. SDL takes a new `ANativeWindow` when
 the activity's surface comes (`SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER`) and lets go of it when the surface
 goes, as the activity goes to the back. With `SDL_HINT_ANDROID_BLOCK_ON_PAUSE` off the program goes on in
-the back: SDL reports the window minimized, and the engine draws nothing. The patched `DeviceVulkan.cpp`
-lets go of a Vulkan surface that is no longer current (another `ANativeWindow`, or the same at another
-size) and takes the next once there is one. Between the two, Android's own swap chain (libvulkan's, the
-same on every device) answers `VK_ERROR_SURFACE_LOST_KHR` for a surface whose window has gone.
+the back: SDL reports the window minimized, and the engine draws nothing. The engine's `DeviceVulkan.cpp`
+(`TestCooperativeLevel`) lets go of a Vulkan surface that is no longer current (another `ANativeWindow`, or
+the same at another size) and takes the next once there is one, as `src/gal/VulkanSurfaceAndroid.cpp` tells
+it through `VulkanSurface.h`. Between the two, Android's own swap chain (libvulkan's, the same on every
+device) answers `VK_ERROR_SURFACE_LOST_KHR` for a surface whose window has gone.
 
 The surface's buffers have the picture's size, which the app chooses (`PictureSize`, `GameSurface`) and the
 compositor scales to the screen: SDL's window and the engine's display mode have that size, and the activity
@@ -506,8 +507,8 @@ for byte, and both its lines have its bytes' length and SHA-256, a short one's t
 python -I android/tools/test_gpgnet_host.py
 ```
 
-`faf_shell_tests` (`tests/shell`) pins the patched shell's rule for a key-down a handler took (`patches/README.md`,
-`Shell.cpp`): it gets no char, neither the shell's own for Enter nor the window system's text that comes before the key's
+`faf_shell_tests` (`tests/shell`) pins the shell's rule for a key-down a handler took, the engine's, with the patch's
+end of it (`patches/README.md`, `Shell.cpp`): it gets no char, neither the shell's own for Enter nor the window system's text that comes before the key's
 key-up; a skipped key-down gets both; a key-up ends the rule. It runs `ShellApp::Dispatch` on the patched copy with a
 window layer of the test's own (`platform/Window.h`) in place of SDL's, and is linked statically.
 
@@ -540,15 +541,20 @@ the configure; a patched header is found first through the overlay folder. A cop
 finds the original's neighbours for its quoted includes. The repository's file is never touched.
 
 Each patch is in `patches/README.md` with the reason. When the engine changes a patched file so
-that its patch no longer applies, the configure stops and names the file. To make the patch again,
-change a copy of the engine's file (the overlay's copy is the patched one) and diff it against the
-file as the repository has it, with LF line ends:
+that its patch no longer applies, the configure tries every patch, names each one that fails, and
+stops. To make one again, apply it to the repository's file with a three-way merge, which leaves
+conflict markers where the engine changed what the patch changes. Resolve each by meaning, keeping
+only what the engine still lacks, then take the diff and put the engine's file back:
 
 ```sh
-git show HEAD:<path> > a/<path>         # the engine's file, as the repository keeps it
-cp <changed copy> b/<path>
-git diff --no-index --no-prefix a/<path> b/<path> > android/native/patches/<path>.patch
+git apply --3way android/native/patches/<path>.patch   # conflict markers where both changed
+# resolve <path>
+git diff HEAD -- <path> > android/native/patches/<path>.patch
+git checkout HEAD -- <path>
 ```
+
+The diff has the repository's LF line ends, as the overlay's copies do. A patch the engine has
+made whole goes, with its row of `patches/README.md` moved to "What upstream's master does itself".
 
 Keep a patch to what Android cannot do another way: what the engine lacks on Android belongs in
 `src/` and `include/` here, a patch only where the engine's own code must behave differently.

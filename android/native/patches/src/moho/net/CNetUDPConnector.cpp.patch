@@ -1,21 +1,8 @@
 diff --git a/src/moho/net/CNetUDPConnector.cpp b/src/moho/net/CNetUDPConnector.cpp
-index 60023f237..d4cfdbae3 100644
+index 1b3519c0c..9bc2f4dde 100644
 --- a/src/moho/net/CNetUDPConnector.cpp
 +++ b/src/moho/net/CNetUDPConnector.cpp
-@@ -3,10 +3,12 @@
- #include "moho/net/NetPeerTransport.h"
- #include "gpg/core/profiling/Profiler.h"
- 
-+#include <atomic>
- #include <cstdio>
- #include <cstdlib>
- #include <cstring>
- #include <ctime>
-+#include <memory>
- #include <new>
- 
- #include "legacy/thread/Mutex.h"
-@@ -32,8 +34,24 @@ namespace
+@@ -35,8 +35,24 @@ namespace
     * boost's `weak_ptr` copy, which takes `px` through `lock()` so a dead pointee isn't copied. Callers lock
     * `mNatTraversalProvider` directly, which gives the same empty result once the provider is gone.
     */
@@ -40,45 +27,24 @@ index 60023f237..d4cfdbae3 100644
  /**
   * Address: 0x00485CA0 (FUN_00485CA0)
   * Address: 0x1007F750 (sub_1007F750)
-@@ -95,6 +113,10 @@ CNetUDPConnector::~CNetUDPConnector()
+@@ -98,6 +114,8 @@ CNetUDPConnector::~CNetUDPConnector()
  
    if (socket_ != platform::net::kInvalidSocket)
      platform::net::CloseSocket(socket_);
-+  // Android client build: the event goes with the connector, which is deleted now (the constructor), and so does
-+  // its count among the open ones.
-+  platform::net::CloseSocketEvent(event_);
++  // Android client build: the connector leaves the count of open ones (NET_OpenUDPConnectors).
 +  sOpenConnectors.fetch_sub(1);
  
-   if (mPacketLogFile) {
-     fclose(mPacketLogFile);
-@@ -152,8 +174,15 @@ CNetUDPConnector::CNetUDPConnector(
-   mTimeBaseUs = static_cast<int64_t>(ticks.QuadPart / 10ULL);
- 
-   // Keep one aliasing shared_ptr alive in worker thread so provider weak_ptr
--  // remains lockable during connector lifetime.
--  auto selfOwner = std::shared_ptr<CNetUDPConnector>(this, [](CNetUDPConnector*) {});
-+  // remains lockable during connector lifetime. Android client build: the last owner deletes the
-+  // connector, but not while this constructor is the one unwinding, from a thread that did not
-+  // start: then the last owner goes with this scope, and the object is not one to delete.
-+  const auto started = std::make_shared<std::atomic<bool>>(false);
-+  std::shared_ptr<CNetUDPConnector> selfOwner(this, [started](CNetUDPConnector* const connector) {
-+    if (started->load()) {
-+      delete connector;
-+    }
-+  });
-   {
-     fa::recursive_mutex::scoped_lock lock{lock_};
- 
-@@ -164,6 +193,8 @@ CNetUDPConnector::CNetUDPConnector(
-     fa::thread([selfOwner]() {
+   // Engine addition: the binary closes the socket (0x00489C2D) and leaves the event it made with WSACreateEvent
+   // (0x00489744) open, one for each lobby and game.
+@@ -186,6 +204,7 @@ CNetUDPConnector::CNetUDPConnector(
        selfOwner->Entry();
      });
-+    started->store(true);
+     threadStarted->store(true);
 +    sOpenConnectors.fetch_add(1);
    }
  
    const auto natProviderWeak = mNatTraversalProvider;
-@@ -198,6 +229,9 @@ void CNetUDPConnector::Destroy()
+@@ -220,6 +239,9 @@ void CNetUDPConnector::Destroy()
    }
  
    mClosed = true;
@@ -88,13 +54,3 @@ index 60023f237..d4cfdbae3 100644
    SignalSocketEvent();
  }
  
-@@ -381,6 +415,9 @@ void CNetUDPConnector::Pull()
-     conn->DispatchFromInput();
-   }
- 
-+  // Android client build: under the lock, as once it is released with both flags so, Entry may delete
-+  // this connector.
-+  fa::recursive_mutex::scoped_lock lock{lock_};
-   mIsPulling = false;
-   if (mClosed) {
-     SignalSocketEvent();

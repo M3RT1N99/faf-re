@@ -3,9 +3,9 @@
 # patches/<path>.patch is a git diff of the engine file <path> (relative to the repository root;
 # dependencies/<name>/... for a dependency's file, which is in FAF_DEPENDENCIES_DIR once the
 # configure has fetched it). At configure time the file is copied to ${FAF_ANDROID_OVERLAY}/<path>,
-# with LF line endings as the repository keeps it, and the patch is applied to the copy. A patch
-# that no longer applies (the engine changed those lines) stops the configure with the file's name;
-# the patch is then made again against the new file (README.md, "Patches").
+# with LF line endings as the repository keeps it, and the patch is applied to the copy. The patches
+# that no longer apply (the engine changed those lines) stop the configure, after all were tried,
+# with their files' names; each is then made again against the new file (README.md, "Patches").
 #
 # A patched source replaces the original in the targets (faf_android_overlay_sources, and
 # faf_android_overlay_target for a dependency's target, which stops the configure for a patch of
@@ -52,8 +52,10 @@ function(_faf_android_overlay_file path patch)
       OUTPUT_VARIABLE _output
       ERROR_VARIABLE _output)
     if(NOT _result EQUAL 0)
-      message(FATAL_ERROR "android/native/patches: ${path}.patch no longer applies to ${path}:\n${_output}\n"
-                          "Make the patch again against the engine's file (android/native/README.md, \"Patches\").")
+      # Every patch is tried, so one configure names all those that need making again.
+      message(SEND_ERROR "android/native/patches: ${path}.patch no longer applies to ${path}:\n${_output}")
+      set_property(GLOBAL APPEND PROPERTY _faf_android_failed_patches "${path}")
+      return()
     endif()
   endif()
   # Written only when it changed, so the objects of unchanged files stay built.
@@ -75,6 +77,13 @@ foreach(_path IN LISTS FAF_ANDROID_OVERLAY_SIBLINGS)
 endforeach()
 file(REMOVE_RECURSE "${_faf_overlay_work}")
 list(LENGTH _faf_android_patches _faf_patch_count)
+get_property(_faf_failed GLOBAL PROPERTY _faf_android_failed_patches)
+if(_faf_failed)
+  list(LENGTH _faf_failed _faf_failed_count)
+  list(JOIN _faf_failed "\n  " _faf_failed)
+  message(FATAL_ERROR "android/native/patches: ${_faf_failed_count} of ${_faf_patch_count} patches no longer apply:\n  ${_faf_failed}\n"
+                      "Make each again against the engine's file (android/native/README.md, \"Patches\").")
+endif()
 message(STATUS "android/native: ${_faf_patch_count} files patched")
 
 # `out`: the files of `sources` (absolute paths), with each overlaid one replaced by its copy. A

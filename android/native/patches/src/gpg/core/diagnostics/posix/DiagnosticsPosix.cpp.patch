@@ -1,5 +1,5 @@
 diff --git a/src/gpg/core/diagnostics/posix/DiagnosticsPosix.cpp b/src/gpg/core/diagnostics/posix/DiagnosticsPosix.cpp
-index 81b683b..c42c5f3 100644
+index 908c80334..37cbd37a5 100644
 --- a/src/gpg/core/diagnostics/posix/DiagnosticsPosix.cpp
 +++ b/src/gpg/core/diagnostics/posix/DiagnosticsPosix.cpp
 @@ -3,11 +3,12 @@
@@ -20,7 +20,7 @@ index 81b683b..c42c5f3 100644
  
  #if !FAFRE_PLATFORM_WINDOWS
  
-@@ -26,18 +27,34 @@
+@@ -28,18 +29,34 @@
  #include <cstring>
  #include <ctime>
  #include <exception>
@@ -28,8 +28,8 @@ index 81b683b..c42c5f3 100644
  
 +#include <Windows.h>
  #include <csignal>
+ #include <print>
  #include <dlfcn.h>
- #include "platform/posix/Backtrace.h"
 +#include <cerrno>
  #include <fcntl.h>
 +#include <pthread.h>
@@ -55,9 +55,9 @@ index 81b683b..c42c5f3 100644
  
    struct CrashSection
    {
-@@ -50,64 +67,103 @@ namespace
-   int gSectionCount = 0;
-   std::atomic<bool> gWritingReport{false};
+@@ -63,65 +80,103 @@ namespace
+   std::atomic<bool> gWritingAssertReport{false}; // the report being written is an assertion's
+   thread_local bool tWritingReport = false;      // this thread writes the report now (a nested fault)
  
 -  char gExeDir[kPathBytes]{};
 +  // The report's thread, and what the thread that asks leaves it (WriteCrashReport).
@@ -183,13 +183,14 @@ index 81b683b..c42c5f3 100644
 +    for (int index = skipFrames; index < gReportFrameCount; ++index) {
        char line[1024]{};
 -      gpg::diag::DiagDescribeAddress(frames[index], line, sizeof(line));
--      std::fprintf(sink, "  #%02d %p %s\n", index - skipFrames, frames[index], line);
+-      // As a C string: std::format prints a char array whole, its NULs included.
+-      std::println(sink, "  #{:02} {} {}", index - skipFrames, frames[index], static_cast<const char*>(line));
 +      gpg::diag::DiagDescribeAddress(gReportFrames[index], line, sizeof(line));
 +      std::fprintf(sink, "  #%02d %p %s\n", index - skipFrames, gReportFrames[index], line);
      }
    }
  
-@@ -131,31 +187,69 @@ namespace
+@@ -145,31 +200,69 @@ namespace
      }
    }
  
@@ -269,7 +270,7 @@ index 81b683b..c42c5f3 100644
    )
    {
      char line[128];
-@@ -170,8 +264,7 @@ namespace
+@@ -184,8 +277,7 @@ namespace
      void* frames[kMaxFrames];
      const int count = platform::posix::Backtrace(frames, kMaxFrames);
      platform::posix::BacktraceSymbolsFd(frames, count, 2);
@@ -279,7 +280,7 @@ index 81b683b..c42c5f3 100644
    }
  
    // Priority 100: before the reflection pre-registration phase (101, StaticInitPhase.h).
-@@ -183,16 +276,44 @@ namespace
+@@ -197,16 +289,44 @@ namespace
      action.sa_sigaction = &OnEarlyFatalSignal;
      action.sa_flags = SA_SIGINFO | SA_RESETHAND;
      sigemptyset(&action.sa_mask);
@@ -327,7 +328,7 @@ index 81b683b..c42c5f3 100644
      gpg::diag::HandleFatalPath(context);
      std::abort();
    }
-@@ -200,6 +321,196 @@ namespace
+@@ -214,6 +334,196 @@ namespace
  
  namespace gpg::diag
  {
@@ -524,7 +525,7 @@ index 81b683b..c42c5f3 100644
    void InstallCrtDiagnosticHooks(
      const CrtDiagOptions& options
    )
-@@ -215,19 +526,23 @@ namespace gpg::diag
+@@ -229,19 +539,23 @@ namespace gpg::diag
  
      struct sigaction action{};
      action.sa_sigaction = &OnFatalSignal;
@@ -551,16 +552,27 @@ index 81b683b..c42c5f3 100644
      }
      return gDiagLogPath;
    }
-@@ -334,7 +649,7 @@ namespace gpg::diag
-       (void)::localtime_r(&now, &parts);
+@@ -342,7 +656,7 @@ namespace gpg::diag
+ 
+   namespace
+   {
+-    /// `<exe dir>/faf_crash_YYYYMMDD_HHMMSS.txt`, `_assert.txt` for a failed assertion's report (the game goes on
++    /// `<report dir>/faf_crash_YYYYMMDD_HHMMSS.txt` (ReportDir), `_assert.txt` for a failed assertion's report (the game goes on
+     /// after one, so the crash after it keeps it), and the dump beside it with the same stem.
+     void NameReport(
+       const bool assertion
+@@ -354,8 +668,8 @@ namespace gpg::diag
        char stamp[32]{};
        (void)std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &parts);
--      std::snprintf(gReportPath, sizeof(gReportPath), "%sfaf_crash_%s.txt", ExeDir(), stamp);
-+      std::snprintf(gReportPath, sizeof(gReportPath), "%sfaf_crash_%s.txt", ReportDir(), stamp);
+       const char* const suffix = assertion ? "_assert" : "";
+-      std::snprintf(gReportPath, sizeof(gReportPath), "%sfaf_crash_%s%s.txt", ExeDir(), stamp, suffix);
+-      std::snprintf(gDumpPath, sizeof(gDumpPath), "%sfaf_crash_%s%s.dmp", ExeDir(), stamp, suffix);
++      std::snprintf(gReportPath, sizeof(gReportPath), "%sfaf_crash_%s%s.txt", ReportDir(), stamp, suffix);
++      std::snprintf(gDumpPath, sizeof(gDumpPath), "%sfaf_crash_%s%s.dmp", ReportDir(), stamp, suffix);
      }
-     return gReportPath;
-   }
-@@ -342,7 +657,7 @@ namespace gpg::diag
+   } // namespace
+ 
+@@ -370,7 +684,7 @@ namespace gpg::diag
    const char* CrashLatestReportPath()
    {
      if (gLatestReportPath[0] == '\0') {
@@ -569,9 +581,9 @@ index 81b683b..c42c5f3 100644
      }
      return gLatestReportPath;
    }
-@@ -368,47 +683,23 @@ namespace gpg::diag
-       return false;
-     }
+@@ -422,47 +736,23 @@ namespace gpg::diag
+     } const stateOnExit{assertion ? ReportState::Idle : ReportState::FatalWritten};
+     NameReport(assertion);
  
 -    const char* const reportPath = CrashReportPath();
 -    std::FILE* const sink = std::fopen(reportPath, "w");
@@ -587,21 +599,21 @@ index 81b683b..c42c5f3 100644
 +#endif
  
 -    const std::time_t now = std::time(nullptr);
--    std::fprintf(sink, "FAF crash report (POSIX)\n");
--    std::fprintf(sink, "time: %s", std::ctime(&now));
--    std::fprintf(sink, "process: %d\n", static_cast<int>(::getpid()));
--    std::fprintf(sink, "reason: %s\n", context.reason != nullptr ? context.reason : "(unknown)");
+-    std::println(sink, "FAF crash report (POSIX)");
+-    std::print(sink, "time: {}", std::ctime(&now));
+-    std::println(sink, "process: {}", static_cast<int>(::getpid()));
+-    std::println(sink, "reason: {}", context.reason != nullptr ? context.reason : "(unknown)");
 -
 -    const CrashSectionInfo info{};
 -    int section = 0;
 -    for (; section < gSectionCount && gSections[section].priority < kAfterModulesPriority; ++section) {
--      std::fprintf(sink, "\n== %s ==\n", gSections[section].name);
+-      std::println(sink, "\n== {} ==", gSections[section].name);
 -      gSections[section].writer(sink, info);
 -    }
--    std::fprintf(sink, "\n== Stack ==\n");
+-    std::println(sink, "\n== Stack ==");
 -    WriteStack(sink, 1);
 -    for (; section < gSectionCount; ++section) {
--      std::fprintf(sink, "\n== %s ==\n", gSections[section].name);
+-      std::println(sink, "\n== {} ==", gSections[section].name);
 -      gSections[section].writer(sink, info);
 -    }
 -    std::fclose(sink);

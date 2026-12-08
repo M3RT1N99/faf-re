@@ -1,0 +1,17 @@
+diff --git a/src/platform/posix/SystemPosix.cpp b/src/platform/posix/SystemPosix.cpp
+index 329198df6..400385383 100644
+--- a/src/platform/posix/SystemPosix.cpp
++++ b/src/platform/posix/SystemPosix.cpp
+@@ -163,7 +163,11 @@ namespace platform::posix
+   {
+     // Every online CPU, as Windows reports it, so a process given fewer can tell. A process cannot run outside
+     // its set, so that set is what remains when the file can't be read.
+-    return ReadCpuListFile("/sys/devices/system/cpu/online") | ProcessMask();
++    // Android client build: the file is read once, as Windows' system mask does not change while a process runs.
++    // The sim's worker pool asks for the masks on every dispatch (SimWorkerPool.cpp, ClampWorkerCount), which
++    // opened and parsed the file each time.
++    static const std::uint64_t online = ReadCpuListFile("/sys/devices/system/cpu/online");
++    return online | ProcessMask();
+   }
+ 
+   bool SetProcessCpuMask(

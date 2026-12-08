@@ -1,16 +1,16 @@
 diff --git a/src/moho/app/WRenViewport.cpp b/src/moho/app/WRenViewport.cpp
-index 3c8d27b..727adb3 100644
+index 9aa834781..ee13d9e58 100644
 --- a/src/moho/app/WRenViewport.cpp
 +++ b/src/moho/app/WRenViewport.cpp
-@@ -9,6 +9,7 @@
- #include "moho/render/TemporalAA.h"
- #include "moho/render/PostRenderer.h"
- #include "moho/render/WideBloomRenderer.h"
+@@ -19,6 +19,7 @@
+ #include "moho/render/lights/LightDebugView.h"
+ #include "moho/render/lights/LightFeeds.h"
+ #include "moho/render/lights/PropsMaterialPatch.h"
 +#include "moho/sim/ReplayTimeline.h"
  #include "moho/sim/STIMap.h"
+ #include "moho/terrain/water/TerrainWaterLevels.h"
  #include "moho/terrain/water/WaterBodySurfaces.h"
- 
-@@ -942,6 +943,22 @@ namespace
+@@ -962,6 +963,22 @@ namespace
      return std::clamp(static_cast<float>(value.GetNumber()), 0.5f, 4.0f);
    }
  
@@ -33,7 +33,7 @@ index 3c8d27b..727adb3 100644
    /**
     * Engine addition (issue #215): gpg::diag::BuildLabel ("FAF-RE, Draiget & contributors,
     * build <version or commit> <arch>") in small light text with a dark outline (so it reads on the
-@@ -974,17 +991,9 @@ namespace
+@@ -994,17 +1011,9 @@ namespace
      device->SelectTechnique("TAlphaBlendLinearSampleNoDepth");
      primBatcher->mRebuildComposite = 0;
  
@@ -52,7 +52,7 @@ index 3c8d27b..727adb3 100644
      primBatcher->SetViewMatrix(moho::VMatrix4::Identity());
  
      // Baseline 4 px (scaled) above the bottom edge, below the descenders.
-@@ -1377,6 +1386,117 @@ namespace
+@@ -1397,6 +1406,117 @@ namespace
    constexpr int kViewportDynamicSheetFormat = 2;
    constexpr int kViewportHeadTargetFormat = 2;
    constexpr int kViewportHeadDepthStencilFormat = 3;
@@ -170,7 +170,7 @@ index 3c8d27b..727adb3 100644
  } // namespace
  
  /**
-@@ -1541,6 +1661,9 @@ void moho::WRenViewport::D3DWindowOnDeviceExit(
+@@ -1567,6 +1687,9 @@ void moho::WRenViewport::D3DWindowOnDeviceExit(
    // six per-head locks. These are the default-pool surfaces that make
    // `IDirect3DDevice9::Reset` fail if any of them outlives this call.
    mDynamicTextureSheet.reset();
@@ -180,7 +180,7 @@ index 3c8d27b..727adb3 100644
    mPrimaryTargetLocks[0].reset();
    mPrimaryTargetLocks[1].reset();
    mSecondaryTargetLocks[0].reset();
-@@ -1596,6 +1719,7 @@ void moho::WRenViewport::D3DWindowOnDeviceRender()
+@@ -1646,6 +1769,7 @@ void moho::WRenViewport::D3DWindowOnDeviceRender()
    }
  
    for (int head = 0; head < mNumHeads; ++head) {
@@ -188,7 +188,7 @@ index 3c8d27b..727adb3 100644
      if (!onlyView.empty()) {
        Render(head, onlyView);
      } else if (moho::ren_OnlyFirstView && !mWorldViews.empty()) {
-@@ -1609,6 +1733,7 @@ void moho::WRenViewport::D3DWindowOnDeviceRender()
+@@ -1659,6 +1783,7 @@ void moho::WRenViewport::D3DWindowOnDeviceRender()
        Render(head, mWorldViews);
      }
    }
@@ -196,7 +196,7 @@ index 3c8d27b..727adb3 100644
  
    ++moho::snd_index;
    gRenderLock = false;
-@@ -2404,7 +2529,16 @@ void moho::WRenViewport::Render(
+@@ -2671,7 +2796,16 @@ void moho::WRenViewport::Render(
  
    device->SetRenderTarget2(mHead, true, 0, 1.0f, 0);
  
@@ -214,16 +214,16 @@ index 3c8d27b..727adb3 100644
      // Batcher read straight out of the viewport at +0x215C, matching the
      // binary's direct field load at 0x007F91C4 (same lane `GetPrimBatcher`
      // returns).
-@@ -2477,7 +2611,7 @@ void moho::WRenViewport::Render(
-   const SWorldViewInfo* const begin = worldViews.begin();
-   const SWorldViewInfo* const end = worldViews.end();
+@@ -2755,7 +2889,7 @@ void moho::WRenViewport::Render(
+     scaledWorld.Finish(nullptr);
+   }
  
--  for (const SWorldViewInfo* worldView = begin; worldView != end; ++worldView) {
-+  for (const SWorldViewInfo* worldView = begin; drawWorld && worldView != end; ++worldView) {
+-  for (SWorldViewInfo* worldView = begin; worldView != end; ++worldView) {
++  for (SWorldViewInfo* worldView = begin; drawWorld && worldView != end; ++worldView) {
      RenderWorldView(worldView, head, begin, regenerateShoreline);
    }
  
-@@ -2487,7 +2621,9 @@ void moho::WRenViewport::Render(
+@@ -2770,7 +2904,9 @@ void moho::WRenViewport::Render(
    // (which is what REN_GetTerrainRes checks), `GetDecalManager` (slot +0x130),
    // then slot +0x74 on the manager. Without it HasPendingChanges stays set
    // and every view re-tessellates the terrain each frame.
@@ -234,7 +234,7 @@ index 3c8d27b..727adb3 100644
      static_cast<moho::CDecalManager*>(decalTerrainRes->GetDecalManager())->ClearPendingChanges();
    }
  
-@@ -2507,10 +2643,14 @@ void moho::WRenViewport::Render(
+@@ -2790,10 +2926,14 @@ void moho::WRenViewport::Render(
    // body, which orphaned `Moho::Cartographic::Render` (its sole caller).
    // The return value (outline-overlay draw count) is unused by this caller,
    // matching the binary (the pushed result is never read after the call).
@@ -248,9 +248,9 @@ index 3c8d27b..727adb3 100644
 +    KeepWorld(*device, *mPrimBatcher, mHead);
 +  }
  
-   // Draw the UI control tree over the rendered viewport. The binary does this
-   // at 0x007F97B7..0x007F97DD, immediately after the coordinate update and
-@@ -2542,7 +2682,8 @@ void moho::WRenViewport::Render(
+   // Dynamic lights debug view (ren_DynLightsView): the light grid over the world, before the UI.
+   if (mCam != nullptr) {
+@@ -2830,7 +2970,8 @@ void moho::WRenViewport::Render(
    // 0x007F97DF..0x007F97FE loads sWldMap, then its terrain res, and calls
    // vtable slot 53 (+0xD4, `GetBloom`, 0x008A6BF0), falling back to 0.0f when
    // either is null. It becomes the glow-copy bias inside DoBloom.
@@ -260,13 +260,3 @@ index 3c8d27b..727adb3 100644
      moho::IWldTerrainRes* const bloomTerrainRes = moho::REN_GetTerrainRes();
      const float bloomAmount = bloomTerrainRes != nullptr ? bloomTerrainRes->GetBloom() : 0.0f;
      {
-@@ -2680,7 +2821,8 @@ void moho::WRenViewport::RenderCompositeTerrain(
-     static int sCompositeBudget = 0;
-     if (sCompositeBudget < 5) {
-       ++sCompositeBudget;
--      gpg::Warnf(
-+      // A probe of the first frames, as info: a warning says something went wrong.
-+      gpg::Logf(
-         "[COMPDIAG] RenderCompositeTerrain head=%d drewNormals=%d target=%p shadowCtx=%p",
-         mHead,
-         static_cast<int>(drewNormals),

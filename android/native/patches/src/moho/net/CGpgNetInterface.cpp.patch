@@ -1,5 +1,5 @@
 diff --git a/src/moho/net/CGpgNetInterface.cpp b/src/moho/net/CGpgNetInterface.cpp
-index f2449b3..71e5c8a 100644
+index 79e1957ef..2d9491f69 100644
 --- a/src/moho/net/CGpgNetInterface.cpp
 +++ b/src/moho/net/CGpgNetInterface.cpp
 @@ -11,7 +11,7 @@
@@ -9,9 +9,9 @@ index f2449b3..71e5c8a 100644
 -#if !FAFRE_PLATFORM_WINDOWS
 +#if !FAFRE_PLATFORM_WINDOWS && !FAFRE_PLATFORM_ANDROID
  #include <spawn.h>
- #include <unistd.h> // environ
- #endif
-@@ -149,6 +149,51 @@ namespace
+ 
+ #include "platform/posix/SystemPosix.h" // Environment
+@@ -150,6 +150,51 @@ namespace
      gpg::Warnf("GPGNET: Ignoring unknown gpg.net command \"%s\".", commandName.c_str());
    }
  
@@ -63,7 +63,7 @@ index f2449b3..71e5c8a 100644
    /**
     * What it does:
     * Says whether the next "received nat packet" line may be logged. Anyone
-@@ -1335,6 +1380,8 @@ void CGpgNetInterface::PullTask()
+@@ -1336,6 +1381,8 @@ void CGpgNetInterface::PullTask()
          SendNatPacket(command.mArgs);
        } else if (commandName == "EjectPlayer") {
          EjectPlayer(command.mArgs);
@@ -72,7 +72,7 @@ index f2449b3..71e5c8a 100644
        } else if (!NETLINK_HandleCommand(command.mName, command.mArgs)) {
          // Engine addition (issue #233): Netlink* commands are in-engine links'.
          LogUnknownCommand(command.mName);
-@@ -1828,7 +1875,13 @@ void CGpgNetInterface::ConnectThread(
+@@ -1829,7 +1876,13 @@ void CGpgNetInterface::ConnectThread(
    const fa::string listenerAddress = gpg::STR_Printf("127.0.0.1:%d", static_cast<int>(localPort));
    const fa::string launchCommand = gpg::STR_Printf(launchCommandTemplate.c_str(), listenerAddress.c_str());
  

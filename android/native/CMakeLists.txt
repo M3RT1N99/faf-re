@@ -4,13 +4,12 @@
 #   cmake --preset android-arm64 && cmake --build --preset android-arm64       (CMakePresets.json)
 #
 # The engine comes in as the repository's root project does for an Android toolchain
-# (cmake/FafLinux.cmake: the headless simulation, the sim-math tests). The client is the engine's
-# own POSIX client on SDL3, as cmake/FafLinuxClient.cmake builds it for Linux: the same files,
+# (cmake/FafPosix.cmake: the headless simulation, the sim-math tests). The client is the engine's
+# own POSIX client on SDL3, as cmake/FafPosixClient.cmake builds it for Linux: the same files,
 # dependencies and pins, built with the NDK. What differs for Android is here:
 #
 #   src/          what Android needs beyond the engine's POSIX client: the app's entry (src/app),
-#                 the Vulkan surface's coming and going and BC textures on the CPU for GPUs without
-#                 them (src/gal)
+#                 the Vulkan surface's coming and going (src/gal)
 #   patches/      the engine's files compiled changed, and SDL's and libjuice's (cmake/FafAndroidOverlay.cmake)
 #   cmake/        DXC built from source (FafAndroidDxc.cmake); ffmpeg/: FFmpeg built with the NDK.
 #                 The Linux client takes Microsoft's Linux DXC and runs FFmpeg's configure and make,
@@ -18,7 +17,7 @@
 #
 # Targets, with everything the app packages in ${CMAKE_BINARY_DIR}/bin:
 #
-#   headless, faf_sim_math_tests   the engine's programs (cmake/FafLinux.cmake)
+#   headless, faf_sim_math_tests   the engine's programs (cmake/FafPosix.cmake)
 #   faf_dxc                        libdxcompiler.so, DXC for the effects (cmake/FafAndroidDxc.cmake)
 #   fafgame                        libfafgame.so: the engine's client and simulation, SDL3 among them,
 #                                  which the app's activity (an SDLActivity) loads and starts
@@ -27,21 +26,26 @@
 #   faf_net_tests                  the engine's network transport on platform::net (tests/net)
 #   faf_jobstream_tests            the patched sim job stream's FinishAll (tests/sim)
 #   faf_netlink_tests              the game's own peer links, upstream's tests (../../tests/netlink)
-#   faf_shell_tests                the patched shell's rule for a key-down a handler took (tests/shell)
+#   faf_shell_tests                the shell's rule for a key-down a handler took, and the patch's end of it
+#                                  (tests/shell)
 #   faf_gal_tests                  the patched PipelineDefer.h: the deferred pipelines, their retries, the cache's saves
 #                                  and the held start (tests/gal)
 
 cmake_minimum_required(VERSION 3.25)
-# ASM: the engine's x86_64 build assembles the x87 helpers (cmake/FafLinux.cmake), and CMake wants
+# ASM: the engine's x86_64 build assembles the x87 helpers (cmake/FafPosix.cmake), and CMake wants
 # a language its subprojects use enabled here as well.
 project(faf_android LANGUAGES C CXX ASM)
 
-if(NOT FAF_ANDROID)
-  message(FATAL_ERROR "android/native needs an Android toolchain: use a preset of android/native/CMakePresets.json.")
-endif()
-
 get_filename_component(FAF_REPO "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 set(FAF_ANDROID_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+
+# The engine's platform and architecture switches (FAFRE_PLATFORM_*, FAFRE_ARCH_*), from the NDK's
+# system name and processor, as the engine's own folder reads them: cmake/FafDependencies.cmake below
+# chooses the dependencies' flags by them.
+include("${FAF_REPO}/cmake/FafPlatform.cmake")
+if(NOT FAFRE_PLATFORM_ANDROID)
+  message(FATAL_ERROR "android/native needs an Android toolchain: use a preset of android/native/CMakePresets.json.")
+endif()
 
 # What the app packages, in one folder (android/gradle.properties, fafNativeDir).
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -49,14 +53,14 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 add_subdirectory("${FAF_REPO}" engine)
 
-# The engine's language settings (cmake/FafLinux.cmake sets them for its own directory), read from
+# The engine's language settings (cmake/FafPosix.cmake sets them for its own directory), read from
 # its simulation target so they follow it.
 foreach(_property CXX_STANDARD CXX_STANDARD_REQUIRED CXX_EXTENSIONS C_STANDARD)
   get_target_property(_value faf_sim ${_property})
   set(CMAKE_${_property} ${_value})
 endforeach()
 # The engine's settings for its whole folder (the root CMakeLists.txt's FAF_RETAIL_LAYOUT, which decides
-# the legacy containers' layout; cmake/FafLinux.cmake's profile and sanitizer options): this build's
+# the legacy containers' layout; cmake/FafPosix.cmake's profile and sanitizer options): this build's
 # objects link with the engine's, so they are compiled as those are.
 foreach(_property COMPILE_DEFINITIONS COMPILE_OPTIONS)
   get_directory_property(_value DIRECTORY "${FAF_REPO}" ${_property})
@@ -75,7 +79,7 @@ include("${FAF_ANDROID_DIR}/cmake/FafAndroidDxc.cmake")
 add_subdirectory(ffmpeg "${CMAKE_BINARY_DIR}/ffmpeg" EXCLUDE_FROM_ALL SYSTEM)
 
 # --- The client's dependencies ---------------------------------------------------------------
-# Those of cmake/FafLinuxClient.cmake, at its pins (cmake/FafDependencies.cmake), but DXC's Linux
+# Those of cmake/FafPosixClient.cmake, at its pins (cmake/FafDependencies.cmake), but DXC's Linux
 # release (x86_64 only; cmake/FafAndroidDxc.cmake builds DXC).
 set(FAF_DEPENDENCIES_ONLY DirectX-Headers SDL3 FAudio DirectXTex DirectXMath stb freetype msdfgen
   libjuice libdatachannel usrsctp plog mbedtls imgui)
@@ -117,7 +121,7 @@ add_subdirectory("${FAF_REPO}/cmake/deps/msdfgen" "${CMAKE_BINARY_DIR}/deps/msdf
 
 # The game's own peer links (src/netlink: native mode's, /nativenet, and the in-engine links of #233) on
 # libjuice, and their WebRTC data channel between two of our builds (#239) on libdatachannel with usrsctp,
-# Mbed TLS and plog, by their recipes, as cmake/FafLinuxClient.cmake adds them. netlink's recipe takes the
+# Mbed TLS and plog, by their recipes, as cmake/FafPosixClient.cmake adds them. netlink's recipe takes the
 # engine's src from PROJECT_SOURCE_DIR, which is the repository's root in the engine's own builds.
 add_subdirectory("${FAF_REPO}/cmake/deps/libjuice" "${CMAKE_BINARY_DIR}/deps/libjuice")
 # Its patched file (patches/dependencies/libjuice, patches/README.md).
@@ -128,8 +132,8 @@ block()
   add_subdirectory("${FAF_REPO}/src/netlink" "${CMAKE_BINARY_DIR}/netlink")
 endblock()
 
-# Lowercase spellings of POSIX stand-in headers the client includes, as cmake/FafLinuxClient.cmake
-# writes them, next to the engine's <windows.h> (cmake/FafLinux.cmake).
+# Lowercase spellings of POSIX stand-in headers the client includes, as cmake/FafPosixClient.cmake
+# writes them, next to the engine's <windows.h> (cmake/FafPosix.cmake).
 file(WRITE "${CMAKE_BINARY_DIR}/win32-alias/shlobj.h" "#pragma once\n#include <ShlObj.h>\n")
 
 # The licences of what this build links from others' sources, for the app's assets: the client's
@@ -149,7 +153,7 @@ foreach(_licence
 endforeach()
 
 # --- The client's files ----------------------------------------------------------------------------
-# cmake/FafLinuxClient.cmake's choice: the engine's sources that the simulation leaves out
+# cmake/FafPosixClient.cmake's choice: the engine's sources that the simulation leaves out
 # (src/sim_sources.cmake), minus the Windows-only ones, plus the portable files in the Windows
 # backends' folders that the Vulkan backend shares.
 include("${FAF_REPO}/src/sources.cmake")
@@ -168,6 +172,9 @@ set(_faf_client_windows_only
   # Android's own beyond the Linux client's: the Vulkan backend's surface, whose window can lose it
   # while the program runs (src/gal/VulkanSurfaceAndroid.cpp).
   "^gpg/gal/backends/vulkan/VulkanSurface\\.cpp$"
+  # The in-game launcher's service, library and updates, on faf_online, which this build leaves out: FAF's sign-in,
+  # its lobby and the downloads are the FAF client app's on Android (src/app/OnlineLauncherAndroid.cpp).
+  "^moho/app/(OnlineLauncher|LauncherLibrary|LauncherUpdates|UpdateRules)\\.cpp$"
   # The movie player, whose decoder is on FFmpeg's headers: faf_movie_player has it.
   "^moho/movie/sfd/(IndependentSfdBackend|SfdMetadata|FfmpegSfdDecoder)\\.cpp$")
 set(_faf_client_shared_backend_files
@@ -206,7 +213,7 @@ foreach(_src IN LISTS FAF_ENGINE_SOURCES)
     endif()
   endif()
 endforeach()
-# The POSIX client's platform files (cmake/FafLinuxClient.cmake): the Win32 window calls, XACT on
+# The POSIX client's platform files (cmake/FafPosixClient.cmake): the Win32 window calls, XACT on
 # FACT, the POSIX half of the SDL3 window layer, movie sound on SDL3, CD3DFont's GDI calls on FreeType.
 foreach(_file Win32WindowPosix XactOverFact WindowSdlPosix SdlMovieSink GdiOverFreeType)
   list(APPEND _faf_client_files "${FAF_REPO}/src/platform/posix/${_file}.cpp")
@@ -263,7 +270,7 @@ endif()
 
 # The client's settings: the simulation's (faf_sim_settings: its definitions, warnings, the POSIX
 # Win32 layer), the patched headers first, Vulkan's headers and DirectX-Headers' format numbers
-# (<dxgiformat.h>), as cmake/FafLinuxClient.cmake gives them.
+# (<dxgiformat.h>), as cmake/FafPosixClient.cmake gives them.
 add_library(faf_android_settings INTERFACE)
 target_include_directories(faf_android_settings BEFORE INTERFACE "${FAF_ANDROID_OVERLAY}/src")
 target_include_directories(faf_android_settings INTERFACE
@@ -275,7 +282,7 @@ target_link_libraries(faf_android_settings INTERFACE faf_sim_settings ${_faf_sim
 target_compile_options(faf_android_settings INTERFACE -fvisibility=hidden -fvisibility-inlines-hidden)
 
 # DXC's headers bring their own Win32 types, which clash with the POSIX <Windows.h> of the client's
-# files, so the one file that includes them is built on its own, as cmake/FafLinuxClient.cmake
+# files, so the one file that includes them is built on its own, as cmake/FafPosixClient.cmake
 # builds it, against the headers of the DXC this build makes.
 add_library(faf_client_dxc OBJECT "${FAF_REPO}/src/platform/posix/dxc/DxcGlue.cpp")
 target_include_directories(faf_client_dxc PRIVATE "${FAF_REPO}/src" "${FAF_ANDROID_DXC_SOURCE}/include")
@@ -283,7 +290,7 @@ target_compile_options(faf_client_dxc PRIVATE -pthread -Wall "SHELL:-include pla
   -Wundef-prefix=FAFRE_PLATFORM_ -Werror=undef-prefix -fvisibility=hidden -fvisibility-inlines-hidden)
 
 # Textures: DirectXTex's CPU code on DirectXMath and DirectX-Headers, and the engine's side of it with
-# stb for PNG, BMP and JPG, built apart as cmake/FafLinuxClient.cmake builds them.
+# stb for PNG, BMP and JPG, built apart as cmake/FafPosixClient.cmake builds them.
 set(_faf_dxtex "${FAF_DEPENDENCIES_DIR}/DirectXTex/DirectXTex")
 set(_faf_dx_headers "${FAF_DEPENDENCIES_DIR}/DirectX-Headers/include")
 add_library(faf_directxtex_android STATIC
@@ -367,11 +374,11 @@ add_library(faf_client OBJECT ${_faf_client_files}
   src/app/CoresAndroid.cpp
   src/app/GameJniAndroid.cpp
   src/app/GameMainAndroid.cpp
+  src/app/OnlineLauncherAndroid.cpp
   src/app/PerformanceAndroid.cpp
   src/app/ProfilerAndroid.cpp
   src/app/ScreenKeyboardAndroid.cpp
   src/app/SoundAndroid.cpp
-  src/gal/BlockCompressionAndroid.cpp
   src/gal/VulkanSurfaceAndroid.cpp
   src/host/FingerInput.cpp
   src/host/FingersSdl.cpp
@@ -482,9 +489,10 @@ add_executable(faf_netlink_tests "${FAF_REPO}/tests/netlink/NetlinkTests.cpp")
 target_link_libraries(faf_netlink_tests PRIVATE faf_netlink faf_codegen gtest)
 target_link_options(faf_netlink_tests PRIVATE -static -Wl,--gc-sections)
 
-# faf_shell_tests (tests/shell): the patched shell's rule for a key-down a handler took (patches/README.md, Shell.cpp),
-# through ShellApp::Dispatch, with a window layer of the test's own in place of SDL's. The shell is the patched copy; the
-# Win32 calls it makes are the simulation's POSIX layer. Linked statically, as faf_griff_tests is.
+# faf_shell_tests (tests/shell): the shell's rule for a key-down a handler took, and the patch's end of it at the key-up
+# (patches/README.md, Shell.cpp), through ShellApp::Dispatch, with a window layer of the test's own in place of SDL's.
+# The shell is the patched copy; the Win32 calls it makes are the simulation's POSIX layer. Linked statically, as
+# faf_griff_tests is.
 faf_android_overlay_sources(_faf_shell_tests_files "${FAF_REPO}/src/platform/shell/Shell.cpp")
 add_executable(faf_shell_tests tests/shell/ShellKeyTests.cpp ${_faf_shell_tests_files})
 target_link_libraries(faf_shell_tests PRIVATE faf_android_settings faf_sim_archive ${_faf_sim_libraries})

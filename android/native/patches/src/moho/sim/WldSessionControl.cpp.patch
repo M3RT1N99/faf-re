@@ -1,5 +1,5 @@
 diff --git a/src/moho/sim/WldSessionControl.cpp b/src/moho/sim/WldSessionControl.cpp
-index 673b157..3bd4adb 100644
+index 721bc7a60..b7c704d32 100644
 --- a/src/moho/sim/WldSessionControl.cpp
 +++ b/src/moho/sim/WldSessionControl.cpp
 @@ -8,7 +8,13 @@
@@ -15,8 +15,8 @@ index 673b157..3bd4adb 100644
 +#include "moho/console/CConCommand.h"
  #include "moho/render/GpuPathSettings.h"
  #include "moho/render/SkyDome.h"
- #include "moho/sim/CWldSessionLoaderImpl.h"
-@@ -27,6 +33,85 @@ namespace moho
+ #include "moho/resource/ResourceManager.h"
+@@ -29,6 +35,85 @@ namespace moho
  
        return dynamic_cast<IWldUIProvider*>(sWldUIProvider);
      }
@@ -102,7 +102,7 @@ index 673b157..3bd4adb 100644
    } // namespace
  
    // gActiveWldSession: moho/sim/WldSessionState.cpp (WldSessionState.h).
-@@ -55,6 +140,8 @@ namespace moho
+@@ -57,6 +142,8 @@ namespace moho
        WaitingForSync,
        WaitingForReady,
        Holding,
@@ -111,7 +111,7 @@ index 673b157..3bd4adb 100644
      };
      EReplaySimSwap sReplaySimSwap = EReplaySimSwap::None;
      // The new sim's beats until the move's target: the session and what it draws stay as they are.
-@@ -62,6 +149,10 @@ namespace moho
+@@ -64,6 +151,10 @@ namespace moho
      int sReplaySwapRate = 0;
      std::int32_t sReplaySwapFocus = -1;
      std::chrono::steady_clock::time_point sReplaySwapStart{};
@@ -122,7 +122,7 @@ index 673b157..3bd4adb 100644
  
      // ---- Crash-report "Sim" section (new diagnostics functionality) ----
      //
-@@ -714,6 +805,8 @@ namespace moho
+@@ -721,6 +812,8 @@ namespace moho
       * Engine addition (replay timeline): one frame of a sim swap: the steps of `WLD_DoInitializing`
       * and `WLD_DoPostInitializing` without their UI, then the new sim's beats are held until the
       * target, and applied in one frame. True while the session has no beats to take.
@@ -131,7 +131,7 @@ index 673b157..3bd4adb 100644
       */
      [[nodiscard]] bool StepReplaySimSwap(
        CWldSession& session
-@@ -777,29 +870,49 @@ namespace moho
+@@ -784,29 +877,49 @@ namespace moho
        }
  
        simDriver->SetGeomCams(CAM_GetAllCameras());
@@ -197,7 +197,7 @@ index 673b157..3bd4adb 100644
        sReplaySimSwap = EReplaySimSwap::None;
        REPLAY_SimRestarted(session);
        return false;
-@@ -894,13 +1007,17 @@ namespace moho
+@@ -941,13 +1054,17 @@ namespace moho
  
        (void)WLD_DispatchOnTeardownCallbacksCoreFromGlobalList();
  
@@ -216,7 +216,7 @@ index 673b157..3bd4adb 100644
          gReadyAfterFirstFrame = true;
        } else if (CClientManagerImpl* const clientManager = simDriver->GetClientManager(); clientManager != nullptr) {
          clientManager->Cleanup();
-@@ -936,6 +1053,11 @@ namespace moho
+@@ -983,6 +1100,11 @@ namespace moho
        simDriver->Dispatch();
        CClientManagerImpl* const clientManager = simDriver->GetClientManager();
  
@@ -228,7 +228,7 @@ index 673b157..3bd4adb 100644
        // Engine addition: the frame that built the game interface has been drawn, with the UI's
        // first update (`OnFirstUpdate`) and the world's first render, which take a few hundred ms
        // more. Ready now, so the session's shared start (wld_PreciseSharedStart) is when the last
-@@ -1279,13 +1401,17 @@ namespace moho
+@@ -1332,13 +1454,17 @@ namespace moho
  
    void WLD_Teardown()
    {

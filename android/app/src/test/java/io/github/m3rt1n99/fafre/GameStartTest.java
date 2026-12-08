@@ -68,7 +68,7 @@ public class GameStartTest {
 
     @Test
     public void aStartWithoutExtrasHasTheProgramTheActivitysArgumentsAndTheDisplayModeLast() throws GameStart.Failure {
-        assertEquals(Arrays.asList(PROGRAM, "/init", INIT.getPath(), "/log", LOG.getPath(), "/notelemetry",
+        assertEquals(Arrays.asList(PROGRAM, "/init", INIT.getPath(), "/log", LOG.getPath(), "/notelemetry", "/nolauncher",
             "/fafre_hud_scale", "1.67", "/fafre_hud_most", "2.00", "/fullscreen", "1707", "768"),
             Arrays.asList(GameStart.commandLine(arguments(false, null, null), 1707, 768)));
     }
@@ -77,7 +77,7 @@ public class GameStartTest {
     public void theLaunchersArgumentsComeAfterTheActivitysAndBeforeTheDisplayModeAndAreNotSplit() throws GameStart.Failure {
         String[] launcher = {"/gpgnet", "127.0.0.1:7237", "/nativenet", "/numgames", "3", "/clan", "a b",
             "/savereplay", "gpgnet://127.0.0.1:7237/42/a b.SCFAreplay"};
-        assertEquals(Arrays.asList(PROGRAM, "/init", INIT.getPath(), "/log", LOG.getPath(), "/notelemetry",
+        assertEquals(Arrays.asList(PROGRAM, "/init", INIT.getPath(), "/log", LOG.getPath(), "/notelemetry", "/nolauncher",
             "/fafre_hud_scale", "1.67", "/fafre_hud_most", "2.00", "/nomovie", "/spewsound",
             "/gpgnet", "127.0.0.1:7237", "/nativenet", "/numgames", "3", "/clan", "a b",
             "/savereplay", "gpgnet://127.0.0.1:7237/42/a b.SCFAreplay", "/fullscreen", "1707", "768"),
@@ -103,7 +103,7 @@ public class GameStartTest {
             }
         }
         assertEquals("the command line's own, the contract's five among them",
-            Arrays.asList("/init", "/log", "/notelemetry", "/fafre_hud_scale", "/fafre_hud_most", "/nomovie", "/fullscreen"), switches);
+            Arrays.asList("/init", "/log", "/notelemetry", "/nolauncher", "/fafre_hud_scale", "/fafre_hud_most", "/nomovie", "/fullscreen"), switches);
         assertEquals(switches, GameStart.OWN_SWITCHES);
         for (String own : switches) {
             // The engine finds a switch in any case, also where it would be another switch's value.
