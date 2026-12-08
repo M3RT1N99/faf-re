@@ -156,7 +156,8 @@ public final class MainActivity extends Screen {
                 + "them, from another moves them all, a rest shows a loupe; the tick orders them, the cross drops them. After an "
                 + "order that replaced a build queue or a route, and after the tick, an Undo button stands for 3 s beside the "
                 + "rail, and a tap on it takes the order back. The touch controls count from the game's next start: a game that "
-                + "runs keeps its own.");
+                + "runs keeps its own. \"Empty the pipeline cache\" lets the next start build the graphics pipelines anew, as "
+                + "a phone's first game does, for a test of that start; it takes longer, and the compiled shaders stay.");
         mStartButtons.add(button(game, "Start the game", v -> startActivity(new Intent(this, GameActivity.class))));
         Button size = button(game, PictureSize.label(this), null);
         size.setOnClickListener(v -> {
@@ -168,6 +169,7 @@ public final class MainActivity extends Screen {
             TouchScheme.next(this);
             touch.setText(TouchScheme.label(this));
         });
+        button(game, "Empty the pipeline cache", v -> emptyPipelineCache());
         mStartButtons.add(button(game, "Get FAF's newest version", v -> getNewestGameFiles()));
         mNewest = text("", 14, TEXT);
         game.addView(mNewest);
@@ -300,6 +302,22 @@ public final class MainActivity extends Screen {
             array[i] = ids.get(i);
         }
         TestService.start(this, TestService.replays(array, workers, mHint.isChecked()));
+    }
+
+    private void emptyPipelineCache() {
+        if (ProcessExit.running(this, GameReport.PROCESS)) {
+            Toast.makeText(this, "A game runs, which would write its pipeline cache again: end it first", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String said;
+        try {
+            long size = GameReport.emptyPipelineCache(new Storage(this));
+            said = size < 0 ? "The pipeline cache is empty already"
+                : "Pipeline cache emptied (" + size / 1024 + " KB): the next game builds its pipelines anew";
+        } catch (IOException e) {
+            said = "Cannot empty the pipeline cache: " + e.getMessage();
+        }
+        Toast.makeText(this, said, Toast.LENGTH_LONG).show();
     }
 
     private void share() {

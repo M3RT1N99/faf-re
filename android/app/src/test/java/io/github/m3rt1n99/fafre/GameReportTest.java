@@ -167,6 +167,23 @@ public class GameReportTest {
         assertFalse(new File(files, GameReport.PREVIOUS_LOGCAT).exists());
     }
 
+    @Test
+    public void emptyingThePipelineCacheDeletesItAloneWhereTheEngineKeepsIt() throws IOException {
+        Storage storage = new Storage(folder.getRoot());
+        File caches = new File(folder.getRoot(), "game/home/.local/share/FAForever/ShaderCache");
+        assertEquals(new File(caches, "pipelines-vulkan.bin"), GameReport.pipelineCache(storage));
+        assertEquals(-1, GameReport.emptyPipelineCache(storage));
+
+        Storage.mkdirs(caches);
+        write(GameReport.pipelineCache(storage), "pipelines");
+        File shaders = new File(caches, "shaders.bin");
+        write(shaders, "compiled shaders");
+        assertEquals("pipelines".length(), GameReport.emptyPipelineCache(storage));
+        assertFalse(GameReport.pipelineCache(storage).exists());
+        assertEquals("compiled shaders", read(shaders));
+        assertEquals(-1, GameReport.emptyPipelineCache(storage));
+    }
+
     private static void write(File file, String text) throws IOException {
         Files.write(file.toPath(), text.getBytes(StandardCharsets.UTF_8));
     }

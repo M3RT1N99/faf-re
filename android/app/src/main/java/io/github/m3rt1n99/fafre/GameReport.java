@@ -163,6 +163,31 @@ final class GameReport {
     }
 
     /**
+     * The Vulkan renderer's pipeline cache, in its HOME's local data (gpg/core/utils/LocalCache.cpp,
+     * gpg/gal/backends/vulkan/PipelineCacheVulkan.cpp), beside the engine's other caches: compiled shaders and Lua.
+     */
+    static File pipelineCache(Storage storage) {
+        return new File(home(storage), ".local/share/FAForever/ShaderCache/pipelines-vulkan.bin");
+    }
+
+    /**
+     * Deletes the pipeline cache alone, so that the next game builds every pipeline anew, as a phone's first game does;
+     * the other caches stay. A game that runs writes its cache again: the caller asks first. The size it deleted, or -1
+     * when there was no cache.
+     */
+    static long emptyPipelineCache(Storage storage) throws IOException {
+        File cache = pipelineCache(storage);
+        if (!cache.isFile()) {
+            return -1;
+        }
+        long size = cache.length();
+        if (!cache.delete()) {
+            throw new IOException("cannot delete " + cache.getPath());
+        }
+        return size;
+    }
+
+    /**
      * A new game (its own process): no report, tombstone or logcat yet, and the last game's are the
      * previous one's. A game whose process died in the back has nobody's word on how it ended yet.
      */

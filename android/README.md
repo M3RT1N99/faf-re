@@ -135,6 +135,12 @@ the game data they imported. Everything lives in the app's external files folder
     of the activity (`am start -S ... --ef hudScale 1.6 --es arguments /spewsound --ez bcOnCpu true`): the phone's HUD factor on the emulator, more engine
     arguments, and the phones' way with BC textures on a GPU that has BC. Only the program's start reads them:
     without `-S` a running program goes on as it was, and the report says so.
+  - The engine keeps the Vulkan pipelines it built in a cache in its HOME
+    (`.local/share/FAForever/ShaderCache/pipelines-vulkan.bin`; its log says `Vulkan: pipeline cache ... (<size> KB)`,
+    or `(new)` without one), so a later start builds none of them again. The card's *Empty the pipeline cache* deletes
+    that file alone (`GameReport.emptyPipelineCache`), not while a game runs, which would write it again: the next start
+    builds every pipeline, as a phone's first does, for a test of what its driver does then, where a phone has no adb to
+    delete it. The compiled shaders and the Lua cache beside it stay.
   - A launcher, the FAF client, an app of its own, starts the game through `LaunchGameActivity` for a result (the
     launcher's contract, below), which checks the start and forwards it here. `GameActivity` is not exported: it takes the
     same extras from the app itself, from the trampoline after its checks and from a test through a root shell, as the
