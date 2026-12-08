@@ -3,9 +3,17 @@
 -- FAF's 768 lines. Its slot rows lie further apart when the map has few of them: the 16 rows of FAF's layout have room for 8 at twice the
 -- distance. A finger that rests on an observer for the host's right click sees which row it has. A dialog can hold a factor of its own over the
 -- lobby, the Unit Manager, while the host goes on sending and the ping's thread and the keyboard go on: what they do stays at the lobby's.
+-- The engine's own lobby screen (/fafengine/modules/lua/ui/lobby/lobbyview.lua), which it draws over FAF's, stays off: it is laid out for
+-- a desktop's picture, and at the HUD factor its rows and its map panel run past the phone's on both sides, the players' names and its
+-- Classic view button among it.
 do
     local ok, problem = pcall(function()
         local Scale = import('/fafre_ui/lua/fafre/scale.lua')
+        Scale.Try('the engine\'s lobby screen', function()
+            local view = import('/fafengine/modules/lua/ui/lobby/lobbyview.lua')
+            Scale.Needed(view.Wanted, 'lobbyview.lua Wanted')
+            view.Wanted = function() return false end
+        end)
         -- What the rows take in FAF's layout, 16 of them 22 apart.
         local SLOTS_HEIGHT = 352
         local LEAST_PITCH = 22

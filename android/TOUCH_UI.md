@@ -68,6 +68,11 @@ With the UI scale at 1.6 every panel of the game grows as one, with sharp text a
 The in-game menu is a counter example: its buttons are large already, so at 1.6 its list runs off the
 screen. A control's scale has to follow what it needs, not a single number.
 
+The engine's own lobby screen (`data/fafengine`, `modules/lua/ui/lobby/lobbyview.lua`, upstream's since December 2026),
+which the engine draws over FAF's lobby, stays off on the phone (`ui/lobby/lobby.lua`): it is laid out for a desktop's
+picture, and at the HUD factor its rows and its map panel run past the phone's on both sides, the players' names and its
+*Classic view* button among them. FAF's lobby above shows.
+
 ## How it is built
 
 Lua hooks: the app ships `android/app/src/main/assets/fafre_ui`, `GameFiles.gameInit` copies it beside the game's
