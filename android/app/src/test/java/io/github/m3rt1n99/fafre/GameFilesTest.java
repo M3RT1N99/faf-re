@@ -84,8 +84,9 @@ public class GameFilesTest {
     }
 
     /**
-     * The engine looks for its own Lua in the folder of the program its command line names (DISK_GetLaunchDir, with the
-     * patch of StartupHelpers.cpp), not beside the process's executable, which is the app runtime's.
+     * The engine looks for its own Lua, the folder and the archive, in the folder of the program its command line names
+     * (DISK_GetLaunchDir, with the patch of StartupHelpers.cpp), not beside the process's executable, which is the app
+     * runtime's.
      */
     @Test
     public void theEnginesOwnLuaGoesBesideTheProgramTheCommandLineNames() throws GameStart.Failure {
@@ -95,6 +96,7 @@ public class GameFilesTest {
 
         assertEquals(new File(game, "bin/fafengine"), GameFiles.engineLua(game));
         assertEquals(new File(arguments.get(0)).getParentFile(), GameFiles.engineLua(game).getParentFile());
+        assertEquals(new File(game, "bin/faf-re-lua.nx2"), GameFiles.engineLuaArchive(game));
     }
 
     @Test

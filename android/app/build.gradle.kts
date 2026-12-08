@@ -4,7 +4,7 @@
 // cmake --build --preset android-arm64), and stageFafNative packages them as
 // lib<name>.so, the only files Android extracts into nativeLibraryDir, from where an app may
 // start a program. tests/sim_math/golden.txt, the native libraries' licences and the engine's own
-// Lua (data/fafengine) go into the assets.
+// Lua (data/fafengine, and faf-re-lua.nx2 from the native build) go into the assets.
 
 import com.android.build.gradle.internal.api.BaseVariantOutputImpl
 
@@ -164,12 +164,24 @@ val stageFafAssets by tasks.registering(Sync::class) {
     from(repoRoot.resolve("data/fafengine")) {
         into("fafengine")
     }
-    // The licences of what the native build makes from others' sources (DXC), the same for every
-    // ABI: from the first ABI's build folder, next to its bin.
-    from(repoRoot.resolve(providers.gradleProperty("fafNativeDir.${fafAbis.first()}").get()).resolveSibling("licenses")) {
+    // The licences of what the native build makes from others' sources (DXC), and faf-re-lua.nx2, the FAF UI Lua
+    // the engine ships until FAF releases it (data/fa-lua, which the native build packs), the same for every ABI:
+    // from the first ABI's build folder, next to its bin. GameFiles.gameInit puts the archive where the engine
+    // looks for it.
+    val nativeRoot = repoRoot.resolve(providers.gradleProperty("fafNativeDir.${fafAbis.first()}").get()).parentFile
+    from(nativeRoot.resolve("licenses")) {
         into("licenses")
     }
+    val luaArchive = nativeRoot.resolve("fa-lua/faf-re-lua.nx2")
+    from(luaArchive)
     into(layout.buildDirectory.dir("fafAssets"))
+    doFirst {
+        if (!luaArchive.isFile) {
+            throw GradleException(
+                "$luaArchive is missing: build the engine first, in android/native " +
+                    "(cmake --preset android-<abi>, cmake --build --preset android-<abi>)")
+        }
+    }
 }
 
 tasks.named("preBuild") {

@@ -47,6 +47,11 @@ final class GameFiles {
      * StartupHelpers.cpp), as a desktop build puts it beside the program.
      */
     static final String ENGINE_LUA = "fafengine";
+    /**
+     * The FAF UI Lua the engine ships until FAF releases it (data/fa-lua, packed by the native build): in the APK's assets,
+     * and beside the program the command line names, where the engine mounts it (src/moho/misc/FafLuaOverrides.h).
+     */
+    static final String ENGINE_LUA_ARCHIVE = "faf-re-lua.nx2";
     /** fa_path.lua's ClientVersion, which FAF's init file logs as the client's: the app that starts the engine. */
     static final String CLIENT_VERSION = "faf-re-android-" + BuildConfig.VERSION_NAME;
 
@@ -376,12 +381,18 @@ final class GameFiles {
         File game = storage.game(version);
         replaceWithAssets(assets, UI_PACKAGE, new File(game, UI_PACKAGE));
         replaceWithAssets(assets, ENGINE_LUA, engineLua(game));
+        replaceWithAssets(assets, ENGINE_LUA_ARCHIVE, engineLuaArchive(game));
         return gameInitFiles(storage, version, vault);
     }
 
     /** Where the engine's own Lua goes for a game of the version in {@code gameDir}: beside the program the command line names. */
     static File engineLua(File gameDir) {
         return new File(new File(gameDir, GameStart.PROGRAM).getParentFile(), ENGINE_LUA);
+    }
+
+    /** Where the engine's FAF UI Lua (ENGINE_LUA_ARCHIVE) goes for a game of the version in {@code gameDir}: beside the program. */
+    static File engineLuaArchive(File gameDir) {
+        return new File(engineLua(gameDir).getParentFile(), ENGINE_LUA_ARCHIVE);
     }
 
     /** gameInit's files once the UI package is there: fa_path.lua (writeFaPath) and the init file that mounts the package. */

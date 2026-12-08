@@ -13,10 +13,11 @@ the Linux client does not.
 ```sh
 cd android/native
 cmake --preset android-arm64          # or android-x64 for the emulator
-cmake --build --preset android-arm64  # headless, faf_sim_math_tests, fafgame, faf_dxc and the tests (Tests)
+cmake --build --preset android-arm64  # headless, faf_sim_math_tests, fafgame, faf_dxc, faf-re-lua.nx2 and the tests (Tests)
 ```
 
-The outputs land in `build/android-<abi>/bin`, where the app (`android/app`) takes them from.
+The outputs land in `build/android-<abi>/bin`, the FAF UI Lua in `build/android-<abi>/fa-lua` and the licences in
+`build/android-<abi>/licenses`, where the app (`android/app`) takes them from.
 The engine's dependencies come first, once, as for any engine build:
 `cmake -DFAF_DEPENDENCIES_ONLY="WildMagic3p8;zlib-1.2.3;vulkan;ffmpeg" -P cmake/FafDependencies.cmake`
 (from the repository root). The client's own (SDL3, FAudio, FreeType, msdfgen, DirectX-Headers,
@@ -40,6 +41,7 @@ the repository's own `android-*-release` presets do. On top of it come the clien
 | `faf_netlink`, `faf_juice`, `faf_datachannel`, `faf_usrsctp`, `faf_mbedtls` | The game's own peer links (`src/netlink`) on libjuice, and their WebRTC data channel on libdatachannel with usrsctp, Mbed TLS and plog's headers, by their recipes (`cmake/deps/libjuice`, `cmake/deps/libdatachannel`), as the Linux client builds them (see The network) |
 | `FFmpeg::FFmpeg` | FFmpeg's libraries (`ffmpeg/`, see Sound and movies) |
 | `faf_dxc` | `libdxcompiler.so`, DXC built from source (see The shader compiler) |
+| `faf_fa_lua_archive` | `faf-re-lua.nx2`, the FAF UI Lua the engine ships until FAF releases it (`data/fa-lua`, `src/moho/misc/FafLuaOverrides.h`), packed as upstream's build packs it, by its `faf_pack_zip` built for the build host (`cmake/FafAndroidLuaArchive.cmake`). The app puts it beside the program its command line names, where the engine looks for it (`GameFiles.engineLuaArchive`) |
 | `fafgame` | `libfafgame.so`: all of the above, which the app's game activity loads (card 5 of the app) |
 | `faf_movie_tests` | The movie player and decoder on the game's movies (`tests/movie`) |
 | `faf_touch` | The touch layer (`src/touch`): fingers made into a mouse's input, in a game (the touch scheme Griff among it) and in the menus' pages, platform-neutral C++ |

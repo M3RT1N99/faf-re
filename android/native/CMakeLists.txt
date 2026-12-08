@@ -11,7 +11,8 @@
 #   src/          what Android needs beyond the engine's POSIX client: the app's entry (src/app),
 #                 the Vulkan surface's coming and going (src/gal)
 #   patches/      the engine's files compiled changed, and SDL's and libjuice's (cmake/FafAndroidOverlay.cmake)
-#   cmake/        DXC built from source (FafAndroidDxc.cmake); ffmpeg/: FFmpeg built with the NDK.
+#   cmake/        DXC built from source (FafAndroidDxc.cmake); faf-re-lua.nx2 packed with a packer
+#                 built for the host (FafAndroidLuaArchive.cmake); ffmpeg/: FFmpeg built with the NDK.
 #                 The Linux client takes Microsoft's Linux DXC and runs FFmpeg's configure and make,
 #                 neither of which an Android cross build can use.
 #
@@ -19,6 +20,8 @@
 #
 #   headless, faf_sim_math_tests   the engine's programs (cmake/FafPosix.cmake)
 #   faf_dxc                        libdxcompiler.so, DXC for the effects (cmake/FafAndroidDxc.cmake)
+#   faf_fa_lua_archive             faf-re-lua.nx2, the engine's FAF UI Lua, in ${CMAKE_BINARY_DIR}/fa-lua
+#                                  (cmake/FafAndroidLuaArchive.cmake)
 #   fafgame                        libfafgame.so: the engine's client and simulation, SDL3 among them,
 #                                  which the app's activity (an SDLActivity) loads and starts
 #   faf_movie_tests                the engine's movie player on real movies (tests/movie)
@@ -73,6 +76,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # DXC, the effects' shader compiler (cmake/FafAndroidDxc.cmake): libdxcompiler.so for the ABI in
 # ${CMAKE_BINARY_DIR}/bin, its licences in ${CMAKE_BINARY_DIR}/licenses, both for the app.
 include("${FAF_ANDROID_DIR}/cmake/FafAndroidDxc.cmake")
+
+# faf-re-lua.nx2, the FAF UI Lua the engine ships until FAF releases it, in ${CMAKE_BINARY_DIR}/fa-lua for
+# the app (cmake/FafAndroidLuaArchive.cmake).
+include("${FAF_ANDROID_DIR}/cmake/FafAndroidLuaArchive.cmake")
 
 # FFmpeg, under the movie player (ffmpeg/CMakeLists.txt): static libraries of this build, its
 # licence in ${CMAKE_BINARY_DIR}/licenses for the app.
