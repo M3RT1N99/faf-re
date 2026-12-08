@@ -1,0 +1,15 @@
+diff --git a/src/moho/movie/sfd/IndependentSfdBackend.cpp b/src/moho/movie/sfd/IndependentSfdBackend.cpp
+index 9417f9b67..62873680f 100644
+--- a/src/moho/movie/sfd/IndependentSfdBackend.cpp
++++ b/src/moho/movie/sfd/IndependentSfdBackend.cpp
+@@ -181,7 +181,9 @@ namespace moho::sfd
+       // Keep about half a second ready. A worker pumps independently of rendering,
+       // including while the engine is loading or not requesting textures.
+       for (unsigned budget = 0; !eof && !quitting && budget < 256; ++budget) {
+-        const bool needVideo = video.empty() || video.back()->pts < now + 0.5;
++        // Android client build: a quarter of a second of pictures. A big frame is 7.5 MB, half a second
++        // of them 112 MB on a phone, and with the decode off the lock more buys nothing.
++        const bool needVideo = video.empty() || video.back()->pts < now + 0.25;
+         const bool needAudio = sink && sink->Submitted() < now + 0.5;
+         if (!needVideo && !needAudio)
+           break;

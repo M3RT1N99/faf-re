@@ -1,0 +1,20 @@
+diff --git a/src/gpg/gal/backends/vulkan/ResourcesVulkan.cpp b/src/gpg/gal/backends/vulkan/ResourcesVulkan.cpp
+index 8fc9b5882..35e019cdb 100644
+--- a/src/gpg/gal/backends/vulkan/ResourcesVulkan.cpp
++++ b/src/gpg/gal/backends/vulkan/ResourcesVulkan.cpp
+@@ -245,8 +245,13 @@ namespace gpg::gal
+   {
+     if (mSwapChainIndex >= 0 && mBuffers.size() > 1U) {
+       DeviceVulkan* const device = ActiveDevice();
+-      const std::uint32_t index =
+-        (device != nullptr) ? device->AcquiredImage(static_cast<std::uint32_t>(mSwapChainIndex)) : 0U;
++      const auto swapChain = static_cast<std::uint32_t>(mSwapChainIndex);
++      // Android client build: while a head has no image, which a failed acquire leaves it with, it
++      // owns none of the swap chain's. What would draw into it draws into none, as without a surface.
++      if (device != nullptr && !device->HasAcquiredImage(swapChain)) {
++        return mNoImage;
++      }
++      const std::uint32_t index = (device != nullptr) ? device->AcquiredImage(swapChain) : 0U;
+       return mBuffers[std::min<std::size_t>(index, mBuffers.size() - 1U)];
+     }
+     return mBuffers.front();

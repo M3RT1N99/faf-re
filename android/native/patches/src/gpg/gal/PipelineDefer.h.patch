@@ -1,0 +1,638 @@
+diff --git a/src/gpg/gal/PipelineDefer.h b/src/gpg/gal/PipelineDefer.h
+index e97176b..26cb0ed 100644
+--- a/src/gpg/gal/PipelineDefer.h
++++ b/src/gpg/gal/PipelineDefer.h
+@@ -8,19 +8,48 @@
+ // shader variant (ray-traced shadows turned on) first came into view, a visible freeze. Only the world's per-frame
+ // draws open the scope (meshes, the terrain and its decals): a draw that happens once (a thumbnail, a map bake)
+ // keeps building its pipeline in place, since skipping it would lose it.
++//
++// The builds run on one worker that lives as long as the process (PipelineWorker), a pipeline the driver refused for
++// want of memory is tried again later (PipelineRetries), the pipeline cache's growth goes to disk as it comes
++// (PipelineCacheSaves), and a session's start can wait on its loading screen for its pipelines (PipelineStartHold).
+ 
+ #include <chrono>
++#include <condition_variable>
++#include <cstddef>
++#include <deque>
+ #include <future>
++#include <mutex>
++#include <new>
+ #include <string>
++#include <system_error>
++#include <thread>
+ #include <unordered_map>
++#include <utility>
++
++#if FAFRE_PLATFORM_LINUX
++#include <pthread.h>
++#endif
+ 
+ namespace gpg::gal
+ {
+   /** `ren_AsyncPipelines`: 1 (the default) builds missing mesh pipelines on worker threads, 0 in place. */
+   inline bool gAsyncPipelines = true;
+ 
+-  /** Pipelines building at once at most; a draw that finds them all busy is skipped and asks again next frame. */
++  /**
++   * Pipelines pending at most, building or queued; a draw that finds them all busy is skipped and asks again next
++   * frame. kPipelineWorkerThreads of them build at once (PipelineWorker).
++   */
++#if FAFRE_PLATFORM_ANDROID
++  // A phone's driver refused mesh pipelines for want of memory while up to four built at once, each on a thread of its
++  // own (Xclipse 920: VK_ERROR_OUT_OF_HOST_MEMORY for the packed vertex formats of almost every unit), in a process
++  // that holds the BC textures decoded. Such a refusal is tried again now (PipelineRetries), and with one build at a
++  // time the draws of a game's first 90 s waited with both slots taken: two build at once, and two more wait.
++  inline constexpr unsigned kMaxPendingPipelines = 4U;
++  inline constexpr unsigned kPipelineWorkerThreads = 2U;
++#else
+   inline constexpr unsigned kMaxPendingPipelines = 4U;
++  inline constexpr unsigned kPipelineWorkerThreads = kMaxPendingPipelines;
++#endif
+ 
+   /** How many PipelineDeferScope are open (render thread only). */
+   inline int gPipelineDeferDepth = 0;
+@@ -45,29 +74,352 @@ namespace gpg::gal
+     return gAsyncPipelines && gPipelineDeferDepth > 0;
+   }
+ 
+-  /** A finished build's pipeline; a null one when the build threw (it is then kept as a failure, like one the driver
+-   * refused), so a worker's exception never reaches the draw that takes it. */
++  /** Builds a worker's threads finished, and how long they ran in all (PipelineWorker::TakeFinished). */
++  struct PipelineBuildTimes
++  {
++    unsigned count = 0U;
++    std::chrono::steady_clock::duration time{};
++    // Those whose driver said how they went (PipelineWorker::Told): how many it took from the pipeline cache, and its
++    // own time for them, which leaves out what their threads waited for before the driver.
++    unsigned told = 0U;
++    unsigned fromCache = 0U;
++    std::chrono::steady_clock::duration driverTime{};
++
++    /** These, of a worker's totals (PipelineWorker::Total), less `earlier`'s: the builds finished since. */
++    [[nodiscard]] PipelineBuildTimes Since(
++      const PipelineBuildTimes& earlier
++    ) const noexcept
++    {
++      return PipelineBuildTimes{
++        count - earlier.count,
++        time - earlier.time,
++        told - earlier.told,
++        fromCache - earlier.fromCache,
++        driverTime - earlier.driverTime,
++      };
++    }
++
++    void Add(
++      const PipelineBuildTimes& more
++    ) noexcept
++    {
++      count += more.count;
++      time += more.time;
++      told += more.told;
++      fromCache += more.fromCache;
++      driverTime += more.driverTime;
++    }
++  };
++
++  /**
++   * The threads that build the deferred pipelines of `Handle` (kPipelineWorkerThreads), from the first build to the
++   * process's end: each build is a job in their queue. A thread of its own per build (std::async) made a thread, its
++   * stack and the driver's state for a thread anew each time. The worker is never destroyed: no job outlives the device
++   * it builds for, as a device takes its pending builds before it goes, and at the program's end the threads wait for
++   * jobs that do not come.
++   */
++  template <class Handle>
++  class PipelineWorker
++  {
++  public:
++    [[nodiscard]] static PipelineWorker& Instance()
++    {
++      static PipelineWorker* const worker = new PipelineWorker();
++      return *worker;
++    }
++
++    /** Queues `build`; its future is ready once a thread has run it. std::system_error when no thread can start. */
++    [[nodiscard]] std::future<Handle> Post(
++      std::packaged_task<Handle()> build
++    )
++    {
++      std::future<Handle> built = build.get_future();
++      {
++        const std::lock_guard<std::mutex> lock(mMutex);
++        StartThreads();
++        mJobs.push_back(std::move(build));
++      }
++      mWake.notify_one();
++      return built;
++    }
++
++    /**
++     * The builds the threads finished since the last call, each from its start on a thread to its end, the queue's wait
++     * not in it; and from then on none. A build's future is ready a moment before it counts. Any thread.
++     */
++    [[nodiscard]] PipelineBuildTimes TakeFinished()
++    {
++      const std::lock_guard<std::mutex> lock(mMutex);
++      return std::exchange(mFinished, PipelineBuildTimes{});
++    }
++
++    /** All the builds the threads finished, as TakeFinished counts them, since the process began. Any thread. */
++    [[nodiscard]] PipelineBuildTimes Total()
++    {
++      const std::lock_guard<std::mutex> lock(mMutex);
++      return mTotal;
++    }
++
++    /**
++     * From a job, on the thread that runs it: what the driver said of its build (VkPipelineCreationFeedback), which
++     * the build's count takes along (TakeFinished). A job that says nothing counts its time alone.
++     */
++    static void Told(
++      const bool fromCache,
++      const std::chrono::steady_clock::duration driverTime
++    ) noexcept
++    {
++      tTelling = Telling{true, fromCache, driverTime};
++    }
++
++  private:
++    /** What the job running on this thread said of its build (Told). */
++    struct Telling
++    {
++      bool told = false;
++      bool fromCache = false;
++      std::chrono::steady_clock::duration driverTime{};
++    };
++    static inline thread_local Telling tTelling;
++
++    PipelineWorker() = default;
++
++    /** The threads not running yet: one the system refuses now is asked for again with the next job. */
++    void StartThreads()
++    {
++      while (mThreads < kPipelineWorkerThreads) {
++        try {
++          std::thread(&PipelineWorker::Run, this).detach();
++        } catch (const std::system_error&) {
++          if (mThreads == 0U) {
++            throw;
++          }
++          return;
++        }
++        ++mThreads;
++      }
++    }
++
++    [[noreturn]] void Run()
++    {
++#if FAFRE_PLATFORM_LINUX
++      (void)::pthread_setname_np(::pthread_self(), "faf-pipelines"); // as a tombstone names it
++#endif
++      for (;;) {
++        std::packaged_task<Handle()> build;
++        {
++          std::unique_lock<std::mutex> lock(mMutex);
++          mWake.wait(lock, [this] {
++            return !mJobs.empty();
++          });
++          build = std::move(mJobs.front());
++          mJobs.pop_front();
++        }
++        tTelling = Telling{};
++        const auto start = std::chrono::steady_clock::now();
++        build(); // what it throws goes into its future
++        const auto took = std::chrono::steady_clock::now() - start;
++        PipelineBuildTimes finished{1U, took};
++        if (tTelling.told) {
++          finished.told = 1U;
++          finished.fromCache = tTelling.fromCache ? 1U : 0U;
++          finished.driverTime = tTelling.driverTime;
++        }
++        const std::lock_guard<std::mutex> lock(mMutex);
++        mFinished.Add(finished);
++        mTotal.Add(finished);
++      }
++    }
++
++    std::mutex mMutex;
++    std::condition_variable mWake;
++    std::deque<std::packaged_task<Handle()>> mJobs;
++    unsigned mThreads = 0U;
++    PipelineBuildTimes mFinished; // since TakeFinished
++    PipelineBuildTimes mTotal;    // since the process began
++  };
++
++  /** What a deferred build the driver refused throws into its future (TakeBuiltPipeline). */
++  struct PipelineRefused
++  {
++    bool forNow = false; // for want of memory: tried again later (PipelineRetries)
++  };
++
++  /** How a deferred build ended. */
++  enum class PipelineBuildEnd
++  {
++    kBuilt,
++    kRefusedForNow, // for want of memory (PipelineRefused::forNow, std::bad_alloc): it may build later
++    kRefused,
++  };
++
++  /** Tries in all of a pipeline the driver refuses for want of memory, the last in place (PipelineRetries). */
++  inline constexpr unsigned kPipelineTries = 6U;
++  /** The wait before its second try; each later wait is twice the one before (0.5 s to 8 s, 15.5 s in all). */
++  inline constexpr std::chrono::milliseconds kPipelineRetrySpacing{500};
++
++  /**
++   * The pipelines the driver refused for want of memory (out of host or device memory, which a moment later may be
++   * there), by key: each is tried again kPipelineTries times in all, at kPipelineRetrySpacing and then twice as long
++   * each time, and its last try is made in place, so that it has an answer. A draw that needs one meanwhile waits, as
++   * for a worker's build. Any other refusal, and the last try's, the backend keeps as a failure. Render thread only.
++   */
++  class PipelineRetries
++  {
++  public:
++    using Clock = std::chrono::steady_clock;
++
++    enum class Turn
++    {
++      kFirst,   // never refused: built as any other
++      kWaiting, // refused, and its next try is not due yet
++      kAgain,   // refused, and its next try is due
++      kLast,    // refused, and its last try is due: in place
++    };
++
++    [[nodiscard]] Turn TurnOf(
++      const std::string& key,
++      const Clock::time_point now
++    ) const
++    {
++      const auto entry = mEntries.find(key);
++      if (entry == mEntries.end()) {
++        return Turn::kFirst;
++      }
++      if (now < entry->second.next) {
++        return Turn::kWaiting;
++      }
++      return entry->second.refusals + 1U >= kPipelineTries ? Turn::kLast : Turn::kAgain;
++    }
++
++    /** The tries of `key` refused so far: 0 for one never refused. */
++    [[nodiscard]] unsigned Refusals(
++      const std::string& key
++    ) const
++    {
++      const auto entry = mEntries.find(key);
++      return entry != mEntries.end() ? entry->second.refusals : 0U;
++    }
++
++    /**
++     * A try of `key` refused for want of memory at `now`: true when another try follows, false after the last one,
++     * which forgets the key.
++     */
++    bool Refused(
++      const std::string& key,
++      const Clock::time_point now
++    )
++    {
++      Entry& entry = mEntries[key];
++      ++entry.refusals;
++      if (entry.refusals >= kPipelineTries) {
++        mEntries.erase(key);
++        return false;
++      }
++      entry.next = now + Spacing(entry.refusals);
++      return true;
++    }
++
++    /** `key` built, or failed for good: true when it had been refused before. */
++    bool Forget(
++      const std::string& key
++    )
++    {
++      return mEntries.erase(key) != 0U;
++    }
++
++    [[nodiscard]] bool Has(
++      const std::string& key
++    ) const
++    {
++      return mEntries.find(key) != mEntries.end();
++    }
++
++    [[nodiscard]] std::size_t Size() const noexcept
++    {
++      return mEntries.size();
++    }
++
++    /**
++     * Those whose next try is still ahead at `now`, which a draw that needs one waits for. One whose turn has come is
++     * tried by the next draw that asks for it, and stays until one does: one that no draw asks for again (a draw that
++     * came once, as a map's bake, or one of a screen left since) waits for nothing, and a held start or the pipeline
++     * cache's save must not wait for it either.
++     */
++    [[nodiscard]] std::size_t Waiting(
++      const Clock::time_point now
++    ) const noexcept
++    {
++      std::size_t waiting = 0U;
++      for (const auto& [key, entry] : mEntries) {
++        if (now < entry.next) {
++          ++waiting;
++        }
++      }
++      return waiting;
++    }
++
++    void Clear() noexcept
++    {
++      mEntries.clear();
++    }
++
++    /** The wait after a pipeline's `refusals`-th refusal (1 the first). */
++    [[nodiscard]] static Clock::duration Spacing(
++      const unsigned refusals
++    ) noexcept
++    {
++      return kPipelineRetrySpacing * (1U << (refusals - 1U));
++    }
++
++  private:
++    struct Entry
++    {
++      unsigned refusals = 0U;
++      Clock::time_point next{};
++    };
++    std::unordered_map<std::string, Entry> mEntries;
++  };
++
++  /** The render thread's pipelines waiting for another try; a device that goes clears it. */
++  inline PipelineRetries gPipelineRetries;
++
++  /**
++   * A finished build's pipeline; a null one when the build threw, so a worker's exception never reaches the draw that
++   * takes it. `end` says how it ended: a refusal for want of memory, or a build that ran out of memory itself
++   * (std::bad_alloc), may build later; anything else that threw is kept as a failure, like one the driver refused.
++   */
+   template <class Handle>
+   [[nodiscard]] Handle TakeBuiltPipeline(
+-    std::future<Handle>& build
++    std::future<Handle>& build,
++    PipelineBuildEnd* const end = nullptr
+   ) noexcept
+   {
++    PipelineBuildEnd how = PipelineBuildEnd::kRefused;
++    Handle built{};
+     try {
+-      return build.get();
+-    } catch (...) {
+-      return Handle{};
++      built = build.get();
++      how = PipelineBuildEnd::kBuilt;
++    } catch (const PipelineRefused& refused) {
++      how = refused.forNow ? PipelineBuildEnd::kRefusedForNow : PipelineBuildEnd::kRefused;
++    } catch (const std::bad_alloc&) {
++      how = PipelineBuildEnd::kRefusedForNow;
++    } catch (...) {}
++    if (end != nullptr) {
++      *end = how;
+     }
++    return built;
+   }
+ 
+   /**
+-   * Moves every finished build from `pending` into `built`. A build stays in `pending` until a draw asks for its key
+-   * again, and one asked for once (an effect seen for a moment, a variant switched off again) would otherwise hold
+-   * one of the kMaxPendingPipelines slots for the rest of the session.
++   * Hands every finished build in `pending` to `settle(key, pipeline, end)` and drops it from `pending`. A build stays
++   * in `pending` until a draw asks for its key again, and one asked for once (an effect seen for a moment, a variant
++   * switched off again) would otherwise hold one of the kMaxPendingPipelines slots for the rest of the session.
+    */
+-  template <class Handle>
+-  void CollectFinishedPipelines(
++  template <class Handle, class Settle>
++  void SettleFinishedPipelines(
+     std::unordered_map<std::string, std::future<Handle>>& pending,
+-    std::unordered_map<std::string, Handle>& built
++    Settle&& settle
+   )
+   {
+     for (auto entry = pending.begin(); entry != pending.end();) {
+@@ -76,9 +428,217 @@ namespace gpg::gal
+         continue;
+       }
+       if (entry->second.valid()) {
+-        built.emplace(entry->first, TakeBuiltPipeline(entry->second));
++        PipelineBuildEnd end = PipelineBuildEnd::kRefused;
++        Handle built = TakeBuiltPipeline(entry->second, &end);
++        settle(entry->first, std::move(built), end);
+       }
+       entry = pending.erase(entry);
+     }
+   }
++
++  /** Moves every finished build from `pending` into `built`, a failure as a null pipeline (SettleFinishedPipelines). */
++  template <class Handle>
++  void CollectFinishedPipelines(
++    std::unordered_map<std::string, std::future<Handle>>& pending,
++    std::unordered_map<std::string, Handle>& built
++  )
++  {
++    SettleFinishedPipelines(pending, [&built](const std::string& key, Handle pipeline, PipelineBuildEnd) {
++      built.emplace(key, std::move(pipeline));
++    });
++  }
++
++  /**
++   * Queues the build of `key`, which `pending` does not have yet, with `post` (PipelineWorker::Post), and keeps its
++   * future in `pending`. The key's slot comes first, so that every job the worker has is in `pending`, which a device
++   * takes before it goes, and `key` stays as it was, for the build in place that follows a failure. What the slot or
++   * `post` throws (std::bad_alloc, std::system_error) comes out, with nothing of the build pending or queued.
++   */
++  template <class Pending, class Post>
++  void PostPendingPipeline(
++    Pending& pending,
++    const std::string& key,
++    Post&& post
++  )
++  {
++    const auto slot = pending.try_emplace(key).first;
++    try {
++      slot->second = post();
++    } catch (...) {
++      pending.erase(slot);
++      throw;
++    }
++  }
++
++  /** The longest the pipeline cache's growth waits for its save while builds go on (PipelineCacheSaves). */
++  inline constexpr std::chrono::seconds kPipelineCacheSaveEvery{10};
++
++  /**
++   * When the pipeline cache's growth goes to disk (PipelineCacheFile), so that a run that is ended instead of left
++   * keeps its builds: as soon as a batch of builds is over, none pending, and while builds go on, once
++   * kPipelineCacheSaveEvery has passed since the last save. Its save on the program's way to the back is
++   * gSavePipelineCache. Render thread.
++   */
++  class PipelineCacheSaves
++  {
++  public:
++    using Clock = std::chrono::steady_clock;
++
++    /** `grown`: the cache holds more than its last save (or its file) had; `building`: builds are pending. */
++    [[nodiscard]] bool Due(
++      const Clock::time_point now,
++      const bool grown,
++      const bool building
++    ) const noexcept
++    {
++      return grown && (!building || now - mLastSave >= kPipelineCacheSaveEvery);
++    }
++
++    /** The cache was written at `now`, or read from its file. */
++    void Saved(
++      const Clock::time_point now
++    ) noexcept
++    {
++      mLastSave = now;
++    }
++
++  private:
++    Clock::time_point mLastSave{};
++  };
++
++  /**
++   * Writes the live device's pipeline cache to disk now, if it grew, and returns once it is there; null while no device
++   * keeps a cache. The program calls it on its way to the back, where nothing draws and Android may end the process
++   * without a word: the save at the device's end would not come. Main thread.
++   */
++  inline void (*gSavePipelineCache)() = nullptr;
++
++  /** Frames in a row that waited for nothing, after which the held start goes on (PipelineStartHold). */
++  inline constexpr unsigned kPipelineHoldSettledFrames = 3U;
++
++  /** What the device says of a frame it drew while the start was held (PipelineStartHold::FrameDrawn). */
++  struct PipelineHoldFrame
++  {
++    unsigned waited = 0U;     // draws that waited for their pipeline
++    std::size_t pending = 0U; // builds pending once the frame's finished ones were taken
++    std::size_t retries = 0U; // pipelines whose next try is still ahead (PipelineRetries::Waiting)
++    PipelineBuildTimes built; // the worker's builds since the first frame of the hold
++  };
++
++  /**
++   * The session's start held until the pipelines its first frames draw are built, so that the first frame of play has
++   * its units: its loading screen stays on the screen meanwhile (wld_PipelineHoldSeconds). Each frame drawn while held
++   * draws every mesh of the session too, wherever it is, at each of its LODs (MeshRenderer::Batch), and is not shown;
++   * the device says what it waited for (FrameDrawn). The hold ends once kPipelineHoldSettledFrames frames in a row
++   * waited for nothing, no draw for its pipeline, no build pending and none waiting for its next try, or at its limit,
++   * after which the game starts anyway. It holds only where a backend reports its frames (SetReporting). Render thread.
++   */
++  class PipelineStartHold
++  {
++  public:
++    using Clock = std::chrono::steady_clock;
++
++    enum class State
++    {
++      kOff,      // nothing held: the frames are shown
++      kHolding,
++      kSettled,  // the frames waited for nothing: the start goes on
++      kTimedOut, // the limit came first: the start goes on
++    };
++
++    /** A backend's device reports the frames it draws while held, from its creation to its end. */
++    void SetReporting(
++      const bool reporting
++    ) noexcept
++    {
++      mReporting = reporting;
++    }
++
++    /** Holds the start from `now` for `limit` at most; false, holding nothing, without a reporting backend or limit. */
++    bool Begin(
++      const Clock::time_point now,
++      const Clock::duration limit
++    ) noexcept
++    {
++      if (!mReporting || limit <= Clock::duration::zero()) {
++        mState = State::kOff;
++        return false;
++      }
++      mState = State::kHolding;
++      mBegan = now;
++      mLimit = limit;
++      mSettledFrames = 0U;
++      mLast = PipelineHoldFrame{};
++      return true;
++    }
++
++    [[nodiscard]] bool Holding() const noexcept
++    {
++      return mState == State::kHolding;
++    }
++
++    /** The device, for each frame it drew while held, once it took the frame's finished builds. */
++    void FrameDrawn(
++      const PipelineHoldFrame& frame
++    ) noexcept
++    {
++      if (mState != State::kHolding) {
++        return;
++      }
++      mLast = frame;
++      const bool settled = frame.waited == 0U && frame.pending == 0U && frame.retries == 0U;
++      mSettledFrames = settled ? mSettledFrames + 1U : 0U;
++    }
++
++    /** The session, once a frame: kHolding while it waits, then kSettled or kTimedOut, which stay until Begin. */
++    State Update(
++      const Clock::time_point now
++    ) noexcept
++    {
++      if (mState == State::kHolding) {
++        if (mSettledFrames >= kPipelineHoldSettledFrames) {
++          mState = State::kSettled;
++        } else if (now - mBegan >= mLimit) {
++          mState = State::kTimedOut;
++        }
++      }
++      return mState;
++    }
++
++    /** A session that ends while held (its teardown): the frames are shown again. */
++    void End() noexcept
++    {
++      mState = State::kOff;
++    }
++
++    /** How long the start has been held at `now`. */
++    [[nodiscard]] Clock::duration Held(
++      const Clock::time_point now
++    ) const noexcept
++    {
++      return now - mBegan;
++    }
++
++    [[nodiscard]] Clock::duration Limit() const noexcept
++    {
++      return mLimit;
++    }
++
++    /** What the last frame drawn while held waited for, and the builds since the hold began. */
++    [[nodiscard]] const PipelineHoldFrame& LastFrame() const noexcept
++    {
++      return mLast;
++    }
++
++  private:
++    bool mReporting = false;
++    State mState = State::kOff;
++    Clock::time_point mBegan{};
++    Clock::duration mLimit{};
++    unsigned mSettledFrames = 0U;
++    PipelineHoldFrame mLast;
++  };
++
++  /** The render thread's held start: the session begins and ends it, the device and the mesh renderer follow it. */
++  inline PipelineStartHold gPipelineStartHold;
+ } // namespace gpg::gal

@@ -1,0 +1,95 @@
+name: Android app
+
+# Builds the Android test app (android/README.md): the engine's arm64 programs and the game's library
+# (the engine's SDL3 client) with the Android native build (android/native, its android-arm64 preset)
+# and the pinned NDK, then the APK with Gradle. The APK is signed with the runner's own debug key,
+# so it installs on a phone without an earlier release, not as an update of one; testers' releases
+# are built where their key is. The same build's tests of the touch scheme Griff (android/native/tests/griff),
+# of the engine's network transport and shell (android/native/tests/net, tests/shell) and of the deferred pipelines
+# (android/native/tests/gal), linked statically, run on an arm64 runner.
+on:
+  push:
+    branches: [android-app, android-client]
+  pull_request:
+    paths:
+      - android/**
+      - .github/workflows/android-app.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-app-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # cmake/toolchains/android-pins.cmake
+  NDK_VERSION: "29.0.14206865"
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      # The whole history: versionCode is the commit count.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build
+      - name: Pinned NDK
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+      - uses: actions/cache@v6
+        with:
+          path: dependencies/.downloads
+          key: deps-${{ hashFiles('cmake/FafDependencies.cmake') }}
+      # The client's own downloads come with the native build's configure.
+      - run: cmake -DFAF_DEPENDENCIES_ONLY="WildMagic3p8;zlib-1.2.3;vulkan" -P cmake/FafDependencies.cmake
+      # FFmpeg's sources, for the game's movies (android/native/ffmpeg).
+      - run: git submodule update --init --depth 1 dependencies/ffmpeg
+      - working-directory: android/native
+        run: |
+          cmake --preset android-arm64
+          cmake --build --preset android-arm64
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Debug key
+        run: |
+          mkdir -p ~/.android
+          [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android \
+            -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+      - working-directory: android
+        run: ./gradlew assembleRelease --no-daemon --console=plain
+      - uses: actions/upload-artifact@v7
+        with:
+          name: faf-re-android-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          name: faf-native-tests-arm64
+          path: |
+            build/android-arm64/bin/faf_griff_tests
+            build/android-arm64/bin/faf_net_tests
+            build/android-arm64/bin/faf_shell_tests
+            build/android-arm64/bin/faf_gal_tests
+          retention-days: 7
+
+  native-tests-arm64:
+    needs: apk
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: faf-native-tests-arm64
+          path: bin
+      - run: |
+          chmod +x bin/faf_griff_tests bin/faf_net_tests bin/faf_shell_tests bin/faf_gal_tests
+          bin/faf_griff_tests
+          bin/faf_net_tests
+          bin/faf_shell_tests
+          bin/faf_gal_tests

@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The engine test app: runs the engine's sim-math tests and plays FAF vault replays with
+  the headless simulation (libfafheadless.so, started as its own process), checking every
+  checksum the players recorded. See android/README.md.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- FAF's game files, replays, maps and mods (content.faforever.com, replay.faforever.com), the game's lobby and network games. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Whether the network is metered: the Game card's download of FAF's newest version runs by itself only on one that is not. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- GameActivity's multicast lock: Wi-Fi hands a phone the broadcasts that find LAN games only under it. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- TestService: downloads and test runs keep going with the screen off or the app in the background. NetworkGameService: so does a network game, and a replay or a skirmish keeps its process in the background. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!--
+      hasFragileUserData: the imported game data (the user's own copy) lives in the app's
+      external files dir; Android asks whether to keep it on uninstall. allowBackup is off: the
+      data is the user's own copy of the game and far too large for a backup.
+      extractNativeLibs: the tests start lib/<abi>/libfafheadless.so as a process, and an app may
+      only start files from nativeLibraryDir, where only extracted lib*.so files land.
+      appCategory game: the system files the app as the game it tests, as phones' game modes and
+      Samsung's Game Booster tell games from other apps (0.6.2 found the CPU clock capped).
+      isGame is the older flag for the same (deprecated since Android 8, still read by some game
+      launchers); the game_mode_config meta-data below is Android 13's game mode configuration.
+    -->
+    <application
+        android:allowBackup="false"
+        android:appCategory="game"
+        android:isGame="true"
+        android:extractNativeLibs="true"
+        android:hasFragileUserData="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:theme="@style/Theme.FafRe"
+        tools:targetApi="29">
+
+        <meta-data
+            android:name="android.game_mode_config"
+            android:resource="@xml/game_mode_config" />
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- The game (libfafgame.so): the engine's program in SDL's activity, on a full-screen surface,
+             in a process of its own that ends with the program, as a Windows program's does. Landscape,
+             as the game is; it takes every configuration change itself, as a Windows window does. -->
+        <activity
+            android:name=".GameActivity"
+            android:process=":game"
+            android:screenOrientation="sensorLandscape"
+            android:windowSoftInputMode="adjustNothing|stateHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|mcc|mnc|locale|touchscreen|fontScale|fontWeightAdjustment|grammaticalGender|layoutDirection|colorMode"
+            android:exported="false"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
+        <!-- The game's only way in from another app, the FAF client (android/README.md, the launcher's contract): it checks
+             the caller's signing key and the start's extras, starts GameActivity with the result forwarded, and ends at once,
+             with no UI. Its filters take the action with no data, and with a replay, a content:// URI with or without a type. -->
+        <activity
+            android:name=".LaunchGameActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="io.github.m3rt1n99.fafre.action.PLAY" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="io.github.m3rt1n99.fafre.action.PLAY" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="io.github.m3rt1n99.fafre.action.PLAY" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- The game data's setup for another app, the FAF client (android/README.md, the setup): this app's own screen for
+             the SCFA import or FAF's game files. Any app may open it, as it shows only this app's UI and takes nothing of its
+             caller's but the step; the player starts each job with a tap and goes back with Back. No affinity: a start in a
+             task of its own (FLAG_ACTIVITY_NEW_TASK) does not join the test app's task, where Back would end on its screen.
+             singleTop: a later start of that kind finds the screen on top of its task, which Android would only bring to the
+             front, and hands it the new start (onNewIntent). -->
+        <activity
+            android:name=".SetupActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="io.github.m3rt1n99.fafre.action.SETUP_GAME_DATA" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".TestService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- specialUse: dataSync is limited to 6 hours in 24 on Android 15, and no other type fits a game that plays with
+             others over the network, nor a replay or a skirmish kept in the back: mediaPlayback is for what the user still
+             hears or sees there, and the game's sound pauses in the back. One type for all, so its permission holds for each
+             start. Google Play would review the subtype; this app is not there. -->
+        <service
+            android:name=".NetworkGameService"
+            android:process=":game"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="A running network game of the player, whose other players wait for it in lockstep; or a replay the player watches or a game they play alone, kept until they come back to it." />
+        </service>
+
+        <!-- Hands out the app's zips, read-only, by grant: the results zip to the app the user shares it with, and the game's
+             logs to the launcher that asked the status provider for them. -->
+        <provider
+            android:name=".ResultsProvider"
+            android:authorities="io.github.m3rt1n99.fafre.results"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <!-- The game's status for the FAF client, read-only, the token each start of its carries, the game's logs for its
+             problem report, what of a start the phone has and the calls of the files the client brings: exported, and it
+             answers only the apps whose signing key the game allows (Callers), as a permission with knownSigner would from
+             Android 12 on only. It notifies no change, which any app could observe. Its process is the trampoline's, which
+             spends the tokens. -->
+        <provider
+            android:name=".StatusProvider"
+            android:authorities="io.github.m3rt1n99.fafre.status"
+            android:exported="true" />
+
+        <!-- The FAF client's inbox: each part of a file it brings, which it writes straight through the descriptor by the
+             write grant that the status provider's files_begin gave it, until the part's commit or drop takes it back. Not
+             exported; in the status provider's process, whose calls keep the parts' records. -->
+        <provider
+            android:name=".InboxProvider"
+            android:authorities="io.github.m3rt1n99.fafre.inbox"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>

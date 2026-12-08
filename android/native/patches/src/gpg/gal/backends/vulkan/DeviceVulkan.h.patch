@@ -1,0 +1,92 @@
+diff --git a/src/gpg/gal/backends/vulkan/DeviceVulkan.h b/src/gpg/gal/backends/vulkan/DeviceVulkan.h
+index 39ce886..bf0d98e 100644
+--- a/src/gpg/gal/backends/vulkan/DeviceVulkan.h
++++ b/src/gpg/gal/backends/vulkan/DeviceVulkan.h
+@@ -210,6 +210,7 @@ namespace gpg::gal
+     }
+     /** The image of swap chain `swapChain` the frame draws into. */
+     [[nodiscard]] std::uint32_t AcquiredImage(std::uint32_t swapChain);
++    [[nodiscard]] bool HasAcquiredImage(std::uint32_t swapChain) const noexcept;
+ 
+     [[nodiscard]] vulkan::UploadAllocation AllocateUpload(VkDeviceSize bytes, VkDeviceSize alignment);
+     [[nodiscard]] vulkan::TrackedBuffer CreateDeviceBuffer(VkDeviceSize bytes, VkBufferUsageFlags usage);
+@@ -233,6 +234,8 @@ namespace gpg::gal
+     /** Destroys the image (and its view) once the GPU is done with the commands recorded so far. */
+     void Retire(vulkan::TrackedImage& image, VkImageView view);
+     void Retire(vulkan::TrackedBuffer& buffer);
++    /** Android client build: writes the pipeline cache now if it grew (gSavePipelineCache). */
++    void SavePipelineCache() noexcept;
+ 
+   private:
+     struct RenderState
+@@ -284,6 +287,8 @@ namespace gpg::gal
+       std::uint32_t headWidth = 0; // the size the engine draws the head at
+       std::uint32_t headHeight = 0;
+       // Out of date or suboptimal for the window: made again at the window's size before the next acquire.
++      // Android client build: also when acquiring or presenting failed on it; TestCooperativeLevel then
++      // takes the next surface.
+       bool stale = false;
+       void* window = nullptr;
+     };
+@@ -333,8 +338,17 @@ namespace gpg::gal
+     void CopyHeadToSwapChain(vulkan::TrackedImage& head, SwapChain& swapChain);
+     /** A device-local colour image with a view, usable as a target, a texture and a copy source or destination. */
+     RenderTargetVulkan::Buffer CreateColorTargetImage(VkFormat format, std::uint32_t width, std::uint32_t height);
++    void WaitForSurface(SwapChain& swapChain);
+     void CreateRenderTargets();
+     void ReleaseRenderTargets() noexcept;
++    /** What a head's back buffer target holds: its swap chain's images, or one empty buffer of their size without any. */
++    [[nodiscard]] std::vector<RenderTargetVulkan::Buffer> BackBuffers(const SwapChain& swapChain);
++    // Android client build: the activity's surface comes and goes (TestCooperativeLevel).
++    void RebindBackBuffer(std::size_t headIndex);
++    void ReleaseSurface(std::size_t headIndex);
++    [[nodiscard]] bool AttachSurface(std::size_t headIndex);
++    /** Whether a head has an image that something drew since it was acquired, which it can show. */
++    [[nodiscard]] bool ImageIsDrawn(std::size_t headIndex);
+     void CheckAvailableFormats(DeviceContext* context);
+     void Shutdown() noexcept;
+     void ResetState();
+@@ -352,6 +366,8 @@ namespace gpg::gal
+     void TransitionForTransferWrite(vulkan::TrackedImage& image);
+     void TransitionSampled(const std::vector<effects::TextureBinding>& bindings);
+     void TransferBarrier();
++    /** Android client build: for a copy to host memory, before the submission that is waited for. */
++    void HostReadBarrier();
+ 
+     [[nodiscard]] ProgramState& StateFor(effects::EffectProgram& program);
+     [[nodiscard]] VkDescriptorSet AllocateSet(VkDescriptorSetLayout layout);
+@@ -420,6 +436,9 @@ namespace gpg::gal
+     bool mAnisotropy = false;
+     bool mWireframeSupported = false;
+     bool mTessellationSupported = false; // engine addition: tessellated passes draw only with it
++    bool mDepthBiasClamp = false;        // Android client build: the feature, which phones may lack
++    bool mBcTextures = false;            // Android client build: BC textures are the GPU's, else BC1-3 decode on the CPU
++    DWORD mSurfaceFailingSince = 0U;     // Android client build: since when AttachSurface fails on a surface that is there
+     bool mMemoryBudget = false;          // VK_EXT_memory_budget enabled
+     std::string mDriverName;             // VkPhysicalDeviceDriverProperties driverName + driverInfo
+     VkFormat mDepthStencilFormat = VK_FORMAT_D24_UNORM_S8_UINT;
+@@ -453,6 +472,13 @@ namespace gpg::gal
+     // Engine addition (ren_AsyncPipelines, gpg/gal/PipelineDefer.h): pipelines building on worker threads, by key.
+     std::unordered_map<std::string, std::future<VkPipeline>> mPendingPipelines;
+     void CollectPendingPipelines() noexcept;
++    /**
++     * Android client build: keeps a build's end in mPipelines, a refusal as a null pipeline, but for one refused for
++     * want of memory before its last try: that one is tried again later (PipelineRetries), and true says so.
++     */
++    bool KeepBuilt(const std::string& key, VkPipeline built, PipelineBuildEnd end);
++    /** Android client build: takes a held frame's finished builds and tells the held start what it waited for. */
++    void ReportHeldFrame();
+     /** Everything mPipelines' string key is built from; see PipelineMemo. */
+     struct PipelineInputs
+     {
+@@ -636,5 +662,10 @@ namespace gpg::gal
+     std::uint32_t mSkippedDraws = 0;
+     std::uint32_t mDeferredDraws = 0; // draws waiting for a worker's pipeline (ren_AsyncPipelines), all session
+     bool mPipelineDeferred = false;   // PipelineFor's last null was a deferral
++    // Android client build (PipelineStartHold): the frame being drawn is the held start's, and is not shown; its draws
++    // that waited for their pipeline; the worker's totals when the hold's first frame began.
++    bool mFrameHeld = false;
++    std::uint32_t mFrameWaitedDraws = 0;
++    PipelineBuildTimes mHeldFrom;
+   };
+ } // namespace gpg::gal

@@ -1,0 +1,1638 @@
+diff --git a/src/gpg/gal/backends/vulkan/DeviceVulkan.cpp b/src/gpg/gal/backends/vulkan/DeviceVulkan.cpp
+index 215312f..fcf31c9 100644
+--- a/src/gpg/gal/backends/vulkan/DeviceVulkan.cpp
++++ b/src/gpg/gal/backends/vulkan/DeviceVulkan.cpp
+@@ -3,14 +3,21 @@
+ #include "DeviceVulkan.h"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cctype>
+ #include <chrono>
+ #include <cstdarg>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
++#include <set>
+ #include <string>
++#include <tuple>
+ #include <vector>
+ 
++#include <Windows.h>
++#include <psapi.h>
++
+ #if FAFRE_PLATFORM_WINDOWS
+ #include <d3dcompiler.h>
+ #include <wrl/client.h>
+@@ -19,6 +26,7 @@
+ #include "platform/posix/dxc/DxcGlue.h"
+ #endif
+ 
++#include "gpg/core/utils/Global.h"
+ #include "gpg/core/utils/Logging.h"
+ #include "gpg/gal/backends/common/BackendErrors.h"
+ #include "gpg/gal/backends/common/ImageCodec.h"
+@@ -37,6 +45,7 @@
+ #include "gpg/gal/effects/RayTracedShadows.h"
+ #include "gpg/gal/effects/ShadowCascades.h"
+ #include "gpg/gal/effects/TextureFiltering.h"
++#include "gpg/gal/Error.hpp"
+ #include "gpg/gal/Head.hpp"
+ #include "gpg/gal/IndexBufferContext.hpp"
+ #include "gpg/gal/PipelineDefer.h"
+@@ -47,6 +56,26 @@
+ #include "VulkanAttachmentBarrier.h"
+ #include "VulkanSurface.h"
+ 
++namespace gpg::gal::imaging
++{
++  // Android client build: BC1, BC2 and BC3 on the CPU, with WARP's decode
++  // (android/native/src/gal/BlockCompressionAndroid.h).
++  void DecodeBcLevel(DXGI_FORMAT format, const void* blocks, std::size_t rowPitch, std::uint32_t width, std::uint32_t height,
++                     std::uint8_t* rgba);
++  void EncodeBcLevel(DXGI_FORMAT format, const std::uint8_t* rgba, std::uint32_t width, std::uint32_t height, void* blocks,
++                     std::size_t rowPitch);
++} // namespace gpg::gal::imaging
++
++namespace gpg::gal::vulkan
++{
++  // Android client build: a window's surface can go while the program runs, which the platform
++  // unit says for what VulkanSurface.h has (android/native/src/gal/VulkanSurfaceAndroid.cpp).
++  void DestroyWindowSurface(VkInstance instance, VkSurfaceKHR surface) noexcept;
++  [[nodiscard]] bool WindowSurfaceIsCurrent() noexcept;
++  void WaitForWindowSurface() noexcept;
++  void WindowSurfacePresented() noexcept;
++} // namespace gpg::gal::vulkan
++
+ namespace gpg::gal
+ {
+   using backend::CheckHresult;
+@@ -134,6 +163,41 @@ namespace gpg::gal
+       return format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+     }
+ 
++    /**
++     * Android client build: 8-bit RGBA and BGRA, the same pixels with red and blue in each
++     * other's place. Android's window surfaces are R8G8B8A8 while the engine's back buffer is
++     * B8G8R8A8 (CreateSwapChain): a copy between the two has to convert, a readback to swap.
++     */
++    [[nodiscard]] bool OtherChannelOrder(const VkFormat first, const VkFormat second) noexcept
++    {
++      const auto rgba = [](const VkFormat format) { return format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_R8G8B8A8_SRGB; };
++      const auto bgra = [](const VkFormat format) { return format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB; };
++      return (rgba(first) && bgra(second)) || (bgra(first) && rgba(second));
++    }
++
++    /**
++     * Android client build: BC1, BC2 and BC3 data held by an R8G8B8A8 image, on a device without
++     * BC textures (CreateTexture). The engine keeps the BC format and its bytes; the uploads
++     * decode them, the readbacks encode them again.
++     */
++    [[nodiscard]] bool DecodedOnCpu(const DXGI_FORMAT format, const VkFormat imageFormat) noexcept
++    {
++      return format >= DXGI_FORMAT_BC1_TYPELESS && format <= DXGI_FORMAT_BC3_UNORM_SRGB &&
++        (imageFormat == VK_FORMAT_R8G8B8A8_UNORM || imageFormat == VK_FORMAT_R8G8B8A8_SRGB);
++    }
++
++    /**
++     * Android client build: around a submission, a thrown error would reach CD3DDevice::Paint, which
++     * goes on with the next frame and a command buffer in no state to record into. A phone can run out
++     * of memory here: the program ends, and says why.
++     */
++    void CheckCommandBuffer(const VkResult result, const int line)
++    {
++      if (result != VK_SUCCESS) {
++        gpg::Die("Vulkan: %s at DeviceVulkan.cpp(%d)", vulkan::ResultName(result), line);
++      }
++    }
++
+     /** See DeviceD3D12: plain counts, D3DSTREAMSOURCE_INDEXEDDATA | count, or an instance-data stream. */
+     [[nodiscard]] std::uint32_t InstanceCount(
+       const std::int32_t token
+@@ -316,6 +380,351 @@ namespace gpg::gal
+       }
+       return VK_FALSE;
+     }
++
++    /** A refusal for want of memory, which a moment later may be there (PipelineRetries). */
++    [[nodiscard]] bool OutOfMemory(
++      const VkResult result
++    ) noexcept
++    {
++      return result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
++    }
++
++    [[nodiscard]] PipelineBuildEnd EndOf(
++      const VkResult result
++    ) noexcept
++    {
++      return (result == VK_SUCCESS) ? PipelineBuildEnd::kBuilt
++        : OutOfMemory(result)       ? PipelineBuildEnd::kRefusedForNow
++                                    : PipelineBuildEnd::kRefused;
++    }
++
++    /** What the driver said of a pipeline's build (VkPipelineCreationFeedback); nothing when `told` is false. */
++    struct BuildFeedback
++    {
++      bool told = false;
++      bool fromCache = false; // the pipeline cache had it
++      std::chrono::nanoseconds driverTime{};
++    };
++
++    /**
++     * vkCreateGraphicsPipelines for one pipeline, on the render thread or the worker, with what the driver says of the
++     * build in `feedback` (Vulkan 1.3's creation feedback, which the device has). A debug switch, read once:
++     * FAF_VULKAN_PIPELINE_OOM=<vertex format>:<count> fails the first <count> builds of that vertex format with
++     * VK_ERROR_OUT_OF_HOST_MEMORY, without the driver, which shows the retries (PipelineRetries) on a device with the
++     * memory, as the emulator.
++     */
++    [[nodiscard]] VkResult CreateGraphicsPipeline(
++      const PFN_vkCreateGraphicsPipelines create,
++      const VkDevice device,
++      const VkPipelineCache cache,
++      const VkGraphicsPipelineCreateInfo& info,
++      const std::uint32_t format,
++      VkPipeline& pipeline,
++      BuildFeedback& feedback
++    )
++    {
++      struct Refusals
++      {
++        std::uint32_t format = ~0U;
++        std::uint32_t count = 0U;
++      };
++      static const Refusals refusals = [] {
++        Refusals asked;
++        const char* const value = std::getenv("FAF_VULKAN_PIPELINE_OOM");
++        if (value == nullptr || value[0] == '\0') {
++          return asked;
++        }
++        unsigned vertexFormat = 0U;
++        unsigned count = 0U;
++        char rest = '\0';
++        if (std::sscanf(value, "%u:%u%c", &vertexFormat, &count, &rest) != 2) {
++          gpg::Warnf("Vulkan: FAF_VULKAN_PIPELINE_OOM=%s is not <vertex format>:<count>, and is ignored", value);
++          return asked;
++        }
++        gpg::Logf(
++          "Vulkan: FAF_VULKAN_PIPELINE_OOM: the first %u pipeline builds of vertex format %u fail with "
++          "VK_ERROR_OUT_OF_HOST_MEMORY",
++          count,
++          vertexFormat
++        );
++        asked.format = vertexFormat;
++        asked.count = count;
++        return asked;
++      }();
++      static std::atomic<std::uint32_t> refused{0U};
++      feedback = BuildFeedback{};
++      if (format == refusals.format && refused.load() < refusals.count && refused.fetch_add(1U) < refusals.count) {
++        pipeline = VK_NULL_HANDLE;
++        return VK_ERROR_OUT_OF_HOST_MEMORY;
++      }
++      // A feedback for each stage too: the spec's first revisions of the structure allow no count of 0.
++      VkPipelineCreationFeedback whole{};
++      VkPipelineCreationFeedback stages[4]{};
++      VkPipelineCreationFeedbackCreateInfo asked{};
++      asked.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO;
++      asked.pNext = info.pNext;
++      asked.pPipelineCreationFeedback = &whole;
++      const bool stagesFit = info.stageCount <= std::size(stages);
++      asked.pipelineStageCreationFeedbackCount = stagesFit ? info.stageCount : 0U;
++      asked.pPipelineStageCreationFeedbacks = stagesFit ? stages : nullptr;
++      VkGraphicsPipelineCreateInfo told = info;
++      told.pNext = &asked;
++      const VkResult result = create(device, cache, 1U, &told, nullptr, &pipeline);
++      if ((whole.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT) != 0U) {
++        feedback.told = true;
++        feedback.fromCache = (whole.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) != 0U;
++        feedback.driverTime = std::chrono::nanoseconds(whole.duration);
++      }
++      return result;
++    }
++
++    /** The device's heaps, and with VK_EXT_memory_budget what the driver allows and uses of them now. */
++    struct MemoryBudget
++    {
++      std::uint64_t local = 0U; // the device-local heaps
++      std::uint64_t nonLocal = 0U;
++      std::uint64_t localBudget = 0U;
++      std::uint64_t localUsage = 0U;
++      std::uint64_t nonLocalBudget = 0U;
++      std::uint64_t nonLocalUsage = 0U;
++    };
++
++    [[nodiscard]] MemoryBudget ReadMemoryBudget(
++      const PFN_vkGetPhysicalDeviceMemoryProperties2 properties,
++      const VkPhysicalDevice physical,
++      const bool budgetExtension
++    )
++    {
++      VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
++      budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
++      VkPhysicalDeviceMemoryProperties2 memory{};
++      memory.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
++      memory.pNext = budgetExtension ? &budget : nullptr;
++      properties(physical, &memory);
++      MemoryBudget out;
++      for (std::uint32_t heap = 0U; heap < memory.memoryProperties.memoryHeapCount; ++heap) {
++        const bool local = (memory.memoryProperties.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0U;
++        (local ? out.local : out.nonLocal) += memory.memoryProperties.memoryHeaps[heap].size;
++        if (budgetExtension) {
++          (local ? out.localBudget : out.nonLocalBudget) += budget.heapBudget[heap];
++          (local ? out.localUsage : out.nonLocalUsage) += budget.heapUsage[heap];
++        }
++      }
++      return out;
++    }
++
++    /** What a pipeline's lines in the log name (ReportPipelineBuild): its pass, and how to read the device's memory. */
++    struct PipelineReport
++    {
++      std::string pass; // PassLabel
++      PFN_vkGetPhysicalDeviceMemoryProperties2 memoryProperties = nullptr;
++      VkPhysicalDevice physical = VK_NULL_HANDLE;
++      bool budget = false; // VK_EXT_memory_budget
++    };
++
++    /**
++     * `mesh.fx technique "T" pass "P" (vs VS, ps PS), vertex format 24`: a pipeline's pass as its effect describes it,
++     * the first pass with its entry points; a pair of them can serve several passes, which `and 2 more` counts.
++     */
++    [[nodiscard]] std::string PassLabel(
++      const effects::EffectProgram& program,
++      const effects::CompiledEntry& vertex,
++      const effects::CompiledEntry* const pixel,
++      const std::uint32_t format
++    )
++    {
++      const std::string pixelName = (pixel != nullptr) ? pixel->entryName : std::string();
++      const effects::Technique* technique = nullptr;
++      const effects::Pass* found = nullptr;
++      unsigned more = 0U;
++      for (const effects::Technique& candidate : program.Description().techniques) {
++        for (const effects::Pass& pass : candidate.passes) {
++          if (pass.vertexShader.entry != vertex.entryName || pass.pixelShader.entry != pixelName) {
++            continue;
++          }
++          if (found == nullptr) {
++            technique = &candidate;
++            found = &pass;
++          } else {
++            ++more;
++          }
++        }
++      }
++      std::string label = program.Name();
++      if (found != nullptr) {
++        label += " technique \"" + technique->name + "\" pass \"" + found->name + "\"";
++        if (more != 0U) {
++          label += " and " + std::to_string(more) + " more";
++        }
++      }
++      label += " (vs " + vertex.entryName;
++      if (pixel != nullptr) {
++        label += ", ps " + pixel->entryName;
++      }
++      return label + "), vertex format " + std::to_string(format);
++    }
++
++    /**
++     * `VmRSS 2412 MB, VmData 2641 MB, device-local 1203 of 3072 MB used, other 10 of 40 MB`: the process's resident
++     * and private memory (on Windows its working set and private bytes) and the device's use of its budget
++     * (VK_EXT_memory_budget), as the runtime info reads it, else the heaps' sizes.
++     */
++    void FormatMemory(
++      char* const text,
++      const std::size_t size,
++      const PipelineReport& report
++    )
++    {
++      constexpr unsigned long long kMiB = 1024ULL * 1024ULL;
++      int length = 0;
++      PROCESS_MEMORY_COUNTERS_EX process{};
++      process.cb = sizeof(process);
++      if (
++        ::GetProcessMemoryInfo(
++          ::GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&process), sizeof(process)
++        )
++      ) {
++        length = std::snprintf(
++          text,
++          size,
++#if FAFRE_PLATFORM_WINDOWS
++          "working set %llu MB, private %llu MB, ",
++#else
++          "VmRSS %llu MB, VmData %llu MB, ",
++#endif
++          static_cast<unsigned long long>(process.WorkingSetSize) / kMiB,
++          static_cast<unsigned long long>(process.PrivateUsage) / kMiB
++        );
++      }
++      if (length < 0 || static_cast<std::size_t>(length) >= size) {
++        length = 0;
++      }
++      const MemoryBudget memory = ReadMemoryBudget(report.memoryProperties, report.physical, report.budget);
++      if (report.budget) {
++        std::snprintf(
++          text + length,
++          size - static_cast<std::size_t>(length),
++          "device-local %llu of %llu MB used, other %llu of %llu MB",
++          static_cast<unsigned long long>(memory.localUsage) / kMiB,
++          static_cast<unsigned long long>(memory.localBudget) / kMiB,
++          static_cast<unsigned long long>(memory.nonLocalUsage) / kMiB,
++          static_cast<unsigned long long>(memory.nonLocalBudget) / kMiB
++        );
++      } else {
++        std::snprintf(
++          text + length,
++          size - static_cast<std::size_t>(length),
++          "device-local heaps %llu MB, other %llu MB (no VK_EXT_memory_budget)",
++          static_cast<unsigned long long>(memory.local) / kMiB,
++          static_cast<unsigned long long>(memory.nonLocal) / kMiB
++        );
++      }
++    }
++
++    /** A refusal after which the pipeline is tried again (PipelineRetries): for want of memory, not the last try's. */
++    [[nodiscard]] bool TriedAgain(
++      const unsigned refusals,
++      const VkResult result
++    ) noexcept
++    {
++      return OutOfMemory(result) && refusals + 1U < kPipelineTries;
++    }
++
++    /**
++     * Whether a build after `refusals` refused tries that ended in `result` changes what the log says of its pipeline:
++     * its first refusal, its build after refusals, and a refusal for good. The tries in between say nothing.
++     */
++    [[nodiscard]] bool PipelineBuildIsNews(
++      const unsigned refusals,
++      const VkResult result
++    ) noexcept
++    {
++      return (result == VK_SUCCESS) ? refusals != 0U : (refusals == 0U || !TriedAgain(refusals, result));
++    }
++
++    /** The line of such a build (PipelineBuildIsNews), with the memory the process and the device had then. */
++    void ReportPipelineBuild(
++      const PipelineReport& report,
++      const unsigned refusals,
++      const VkResult result
++    )
++    {
++      char memory[256]{};
++      FormatMemory(memory, sizeof(memory), report);
++      if (result == VK_SUCCESS) {
++        gpg::Logf(
++          "Vulkan: pipeline of %s built on try %u of %u; %s", report.pass.c_str(), refusals + 1U, kPipelineTries, memory
++        );
++      } else if (TriedAgain(refusals, result)) {
++        gpg::Warnf(
++          "Vulkan: pipeline of %s failed: %s; tried again in %.1f s, %u tries in all, the last in place; %s",
++          report.pass.c_str(),
++          vulkan::ResultName(result),
++          std::chrono::duration<double>(PipelineRetries::Spacing(refusals + 1U)).count(),
++          kPipelineTries,
++          memory
++        );
++      } else {
++        char attempt[32]{};
++        if (refusals != 0U) {
++          std::snprintf(attempt, sizeof(attempt), " on try %u of %u", refusals + 1U, kPipelineTries);
++        }
++        gpg::Warnf(
++          "Vulkan: pipeline of %s failed%s: %s; its draws are skipped; %s",
++          report.pass.c_str(),
++          attempt,
++          vulkan::ResultName(result),
++          memory
++        );
++      }
++    }
++
++    /**
++     * A build in place on the render thread that took this long or more has a line (ReportSlowBuildInPlace): the frame
++     * waited for it. A desktop's driver took 0.2-0.7 s for a mesh pipeline (PipelineDefer.h), the Galaxy S22 Ultra's
++     * 5 to 8 s for one on the worker.
++     */
++    constexpr std::chrono::seconds kSlowBuildInPlace{1};
++
++    /** The line of a slow build in place (kSlowBuildInPlace), with its pass (`reportFor`, PipelineReport). */
++    template <class ReportFor>
++    void ReportSlowBuildInPlace(
++      const ReportFor& reportFor,
++      const std::chrono::steady_clock::duration took,
++      const BuildFeedback& feedback
++    )
++    {
++      if (took < kSlowBuildInPlace) {
++        return;
++      }
++      char driver[96] = "";
++      if (feedback.told) {
++        std::snprintf(
++          driver,
++          sizeof(driver),
++          "; by the driver's count %.1f s, %s the pipeline cache",
++          std::chrono::duration<double>(feedback.driverTime).count(),
++          feedback.fromCache ? "from" : "not from"
++        );
++      }
++      gpg::Logf(
++        "Vulkan: pipeline of %s built in place in %.1f s, which the frame waited for%s",
++        reportFor().pass.c_str(),
++        std::chrono::duration<double>(took).count(),
++        driver
++      );
++    }
++
++    /** Draws that waited for their pipeline since the line that last said so (DeviceVulkan::Present). Render thread. */
++    struct WaitingDraws
++    {
++      std::uint32_t count = 0U;
++      std::chrono::steady_clock::time_point since{};
++    };
++    WaitingDraws gWaitingDraws;
++
++    /** The device whose pipeline cache gSavePipelineCache writes, from its cache's creation to its end. */
++    DeviceVulkan* gCacheDevice = nullptr;
+   } // namespace
+ 
+   namespace
+@@ -399,6 +808,7 @@ namespace gpg::gal
+       CollectCompleted();
+       mPipelineMemo.Clear();
+       CollectPendingPipelines(); // into mPipelines, destroyed below
++      gPipelineRetries.Clear();  // a new device builds its own
+       for (auto& [key, pipeline] : mPipelines) {
+         if (pipeline != VK_NULL_HANDLE) {
+           Vk().vkDestroyPipeline(mDevice, pipeline, nullptr);
+@@ -448,6 +858,11 @@ namespace gpg::gal
+         }
+         frame = Frame{};
+       }
++      if (gCacheDevice == this) {
++        gCacheDevice = nullptr;
++        gSavePipelineCache = nullptr;
++        gPipelineStartHold.SetReporting(false);
++      }
+       if (mPipelineCache != VK_NULL_HANDLE) {
+         mPipelineCacheFile.Close(mDevice, mPipelineCache);
+         Vk().vkDestroyPipelineCache(mDevice, mPipelineCache, nullptr);
+@@ -477,7 +892,7 @@ namespace gpg::gal
+     } else {
+       for (SwapChain& swapChain : mSwapChains) {
+         if (swapChain.surface != VK_NULL_HANDLE && mInstance != VK_NULL_HANDLE) {
+-          Vk().vkDestroySurfaceKHR(mInstance, swapChain.surface, nullptr);
++          vulkan::DestroyWindowSurface(mInstance, swapChain.surface);
+         }
+       }
+       mSwapChains.clear();
+@@ -673,11 +1088,25 @@ namespace gpg::gal
+     features.features.fillModeNonSolid = available.features.fillModeNonSolid;
+     features.features.textureCompressionBC = available.features.textureCompressionBC;
+     features.features.tessellationShader = available.features.tessellationShader;
++    features.features.depthBiasClamp = available.features.depthBiasClamp;
+     mAnisotropy = available.features.samplerAnisotropy == VK_TRUE;
+     mWireframeSupported = available.features.fillModeNonSolid == VK_TRUE;
+     mTessellationSupported = available.features.tessellationShader == VK_TRUE;
++    mDepthBiasClamp = available.features.depthBiasClamp == VK_TRUE;
++    // Android client build: phones' GPUs mostly lack BC textures (the Galaxy S22's Xclipse 920
++    // has ETC2 and ASTC). The device comes up without them; CreateTexture holds BC1 to BC3 as
++    // R8G8B8A8, decoded on the CPU, and refuses the other BC formats. FAF_VULKAN_BC_ON_CPU=1 goes
++    // that way on a GPU with them too, which tries the phones' way on the emulator.
++    const char* const bcOnCpu = std::getenv("FAF_VULKAN_BC_ON_CPU");
++    mBcTextures =
++      available.features.textureCompressionBC == VK_TRUE && (bcOnCpu == nullptr || std::strcmp(bcOnCpu, "1") != 0);
++    features.features.textureCompressionBC = mBcTextures ? VK_TRUE : VK_FALSE;
+     if (available.features.textureCompressionBC != VK_TRUE) {
+-      ThrowError("DeviceVulkan.cpp", __LINE__, "the Vulkan device has no BC texture compression");
++      gpg::Warnf("Vulkan: the device has no BC texture compression; BC1 to BC3 textures are decoded on the CPU");
++    } else if (!mBcTextures) {
++      gpg::Logf("Vulkan: BC1 to BC3 textures are decoded on the CPU (FAF_VULKAN_BC_ON_CPU), not by the device's BC");
++    } else {
++      gpg::Logf("Vulkan: BC textures are the GPU's");
+     }
+     // A software rasterizer (llvmpipe, as in a virtual machine without 3D, issue #256) gets no ray
+     // queries below: ray-traced shadows would trace on the CPU that already rasterizes every pixel.
+@@ -799,6 +1228,20 @@ namespace gpg::gal
+ 
+   void DeviceVulkan::CreateLayouts()
+   {
++    // Android client build: the layout gives each stage all of an effect's textures and samplers, by
++    // the effect's numbers (terrain.fx has 34 and 36), where Vulkan promises a stage only 16 of each.
++    if (
++      mProperties.limits.maxPerStageDescriptorSampledImages < kTextureBindings ||
++      mProperties.limits.maxPerStageDescriptorSamplers < kSamplerBindings
++    ) {
++      gpg::Warnf(
++        "Vulkan: the device allows %u textures and %u samplers per stage where the effects' layout has %u and %u",
++        mProperties.limits.maxPerStageDescriptorSampledImages,
++        mProperties.limits.maxPerStageDescriptorSamplers,
++        kTextureBindings,
++        kSamplerBindings
++      );
++    }
+     // Tessellated passes (engine addition) read textures and constants in their hull and domain shaders too.
+     const VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT |
+       (mTessellationSupported ? VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT
+@@ -891,6 +1334,15 @@ namespace gpg::gal
+       cache.pInitialData = nullptr;
+       CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkCreatePipelineCache(mDevice, &cache, nullptr, &mPipelineCache));
+     }
++    // Android client build: the program saves it on its way to the back too, where Android may end the process.
++    gCacheDevice = this;
++    gSavePipelineCache = [] {
++      if (gCacheDevice != nullptr) {
++        gCacheDevice->SavePipelineCache();
++      }
++    };
++    // Android client build: Present tells a held start what its frames waited for (PipelineStartHold).
++    gPipelineStartHold.SetReporting(true);
+ 
+     effects::SamplerDesc defaults;
+     mDefaultSampler = SamplerFor(defaults);
+@@ -959,16 +1411,24 @@ namespace gpg::gal
+     Vk().vkGetPhysicalDeviceSurfaceFormatsKHR(mPhysical, swapChain.surface, &count, nullptr);
+     std::vector<VkSurfaceFormatKHR> formats(count);
+     Vk().vkGetPhysicalDeviceSurfaceFormatsKHR(mPhysical, swapChain.surface, &count, formats.data());
+-    VkSurfaceFormatKHR chosen = formats.empty()
+-      ? VkSurfaceFormatKHR{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR}
+-      : formats.front();
+-    for (const VkSurfaceFormatKHR& format : formats) {
+-      if (format.format == VK_FORMAT_B8G8R8A8_UNORM && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+-        chosen = format;
++    // B8G8R8A8_UNORM, the engine's back buffer format. Android client build: Android's window
++    // surfaces have R8G8B8A8_UNORM instead. The back buffer target stays B8G8R8A8 for the engine;
++    // CopyImage and ReadImageLevel put the channels in order.
++    VkSurfaceFormatKHR chosen{
++      formats.empty() ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
++    };
++    for (const VkFormat wanted : {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM}) {
++      for (const VkSurfaceFormatKHR& format : formats) {
++        if (
++          chosen.format == VK_FORMAT_UNDEFINED && format.format == wanted &&
++          format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
++        ) {
++          chosen = format;
++        }
+       }
+     }
+-    if (chosen.format != VK_FORMAT_B8G8R8A8_UNORM) {
+-      ThrowError("DeviceVulkan.cpp", __LINE__, "the window surface has no B8G8R8A8_UNORM format");
++    if (chosen.format == VK_FORMAT_UNDEFINED) {
++      ThrowError("DeviceVulkan.cpp", __LINE__, "the window surface has neither B8G8R8A8_UNORM nor R8G8B8A8_UNORM");
+     }
+     Vk().vkGetPhysicalDeviceSurfacePresentModesKHR(mPhysical, swapChain.surface, &count, nullptr);
+     std::vector<VkPresentModeKHR> modes(count);
+@@ -1009,11 +1469,25 @@ namespace gpg::gal
+     info.imageColorSpace = chosen.colorSpace;
+     info.imageExtent = extent;
+     info.imageArrayLayers = 1U;
+-    info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+-      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
++    // Android client build: only what the surface supports, the attachment always.
++    info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
++      ((VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT) &
++       capabilities.supportedUsageFlags);
+     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+-    info.preTransform = capabilities.currentTransform;
+-    info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
++    // Android client build: the compositor turns the image with the display. currentTransform says
++    // how the display stands against the panel's natural orientation (a phone's is portrait, the
++    // game runs in landscape); a swap chain created with it promises the image is already turned,
++    // and the engine draws upright.
++    info.preTransform = ((capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0U)
++      ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
++      : capabilities.currentTransform;
++    // Android client build: Android's surfaces have only INHERIT: the window says, and a SurfaceView
++    // is opaque.
++    info.compositeAlpha = ((capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0U)
++      ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
++      : static_cast<VkCompositeAlphaFlagBitsKHR>(
++          capabilities.supportedCompositeAlpha & (~capabilities.supportedCompositeAlpha + 1U)
++        );
+     info.clipped = VK_TRUE;
+     info.oldSwapchain = swapChain.swapchain;
+     VkSwapchainKHR created = VK_NULL_HANDLE;
+@@ -1039,6 +1513,11 @@ namespace gpg::gal
+     }
+     swapChain.swapchain = created;
+     swapChain.format = chosen.format;
++    // Android client build: the surface says the size, whatever the engine asks for (Setup, Reset),
++    // and the engine lays out by the head's (CD3DDevice::GetHeadWidth).
++    Head& head = mDeviceContext.GetHead(static_cast<std::uint32_t>(&swapChain - mSwapChains.data()));
++    head.mWidth = extent.width;
++    head.mHeight = extent.height;
+     swapChain.extent = extent;
+     swapChain.presentMode = mode;
+     Vk().vkGetSwapchainImagesKHR(mDevice, created, &count, nullptr);
+@@ -1055,7 +1534,14 @@ namespace gpg::gal
+     }
+     swapChain.hasImage = false;
+     swapChain.stale = false;
+-    gpg::Logf("Vulkan: swap chain %ux%u, %u images, %s", extent.width, extent.height, count, modeName(mode));
++    gpg::Logf(
++      "Vulkan: swap chain %ux%u, %u images, %s, %s",
++      extent.width,
++      extent.height,
++      count,
++      (chosen.format == VK_FORMAT_B8G8R8A8_UNORM) ? "B8G8R8A8" : "R8G8B8A8",
++      modeName(mode)
++    );
+   }
+ 
+   void DeviceVulkan::DestroySwapChain(
+@@ -1074,11 +1560,25 @@ namespace gpg::gal
+     swapChain.images.clear();
+     swapChain.hasImage = false;
+     if (!keepSurface && swapChain.surface != VK_NULL_HANDLE) {
+-      Vk().vkDestroySurfaceKHR(mInstance, swapChain.surface, nullptr);
++      vulkan::DestroyWindowSurface(mInstance, swapChain.surface);
+       swapChain.surface = VK_NULL_HANDLE;
+     }
+   }
+ 
++  void DeviceVulkan::WaitForSurface(
++    SwapChain& swapChain
++  )
++  {
++    // Android client build: the program can get here while the activity is in the back, and the
++    // surface can go again before it is taken.
++    VkResult result = VK_SUCCESS;
++    do {
++      vulkan::WaitForWindowSurface();
++      swapChain.surface = vulkan::CreateWindowSurface(mInstance, swapChain.window, result);
++    } while (result == VK_ERROR_SURFACE_LOST_KHR);
++    CheckVk("DeviceVulkan.cpp", __LINE__, result);
++  }
++
+   void DeviceVulkan::CreateSwapChains(
+     const DeviceContext& context
+   )
+@@ -1093,7 +1593,21 @@ namespace gpg::gal
+         width = static_cast<std::uint32_t>(std::max<LONG>(client.right - client.left, 1));
+         height = static_cast<std::uint32_t>(std::max<LONG>(client.bottom - client.top, 1));
+       }
+-      CreateSwapChain(mSwapChains[static_cast<std::size_t>(headIndex)], width, height);
++      // Android client build: a surface that went since Setup took it (its activity waits for it
++      // for 2 s) is waited out, as the first one was. Any other failure stands.
++      SwapChain& swapChain = mSwapChains[static_cast<std::size_t>(headIndex)];
++      for (;;) {
++        try {
++          CreateSwapChain(swapChain, width, height);
++          break;
++        } catch (const Error&) {
++          if (vulkan::WindowSurfaceIsCurrent()) {
++            throw;
++          }
++          DestroySwapChain(swapChain, false);
++          WaitForSurface(swapChain);
++        }
++      }
+     }
+     VkSemaphoreCreateInfo semaphore{};
+     semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+@@ -1211,6 +1725,35 @@ namespace gpg::gal
+     return buffer;
+   }
+ 
++  std::vector<RenderTargetVulkan::Buffer> DeviceVulkan::BackBuffers(
++    const SwapChain& swapChain
++  )
++  {
++    RenderTargetVulkan::Buffer blank;
++    blank.image.owned = false;
++    blank.image.format = swapChain.format;
++    blank.image.width = swapChain.extent.width;
++    blank.image.height = swapChain.extent.height;
++    blank.image.layout = VK_IMAGE_LAYOUT_UNDEFINED;
++    std::vector<RenderTargetVulkan::Buffer> buffers;
++    for (const VkImage image : swapChain.images) {
++      RenderTargetVulkan::Buffer buffer = blank;
++      buffer.image.image = image;
++      VkImageViewCreateInfo view{};
++      view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
++      view.image = image;
++      view.viewType = VK_IMAGE_VIEW_TYPE_2D;
++      view.format = swapChain.format;
++      view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U};
++      CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkCreateImageView(mDevice, &view, nullptr, &buffer.view));
++      buffers.push_back(buffer);
++    }
++    if (buffers.empty()) {
++      buffers.push_back(blank);
++    }
++    return buffers;
++  }
++
+   void DeviceVulkan::CreateRenderTargets()
+   {
+     mHeadOutputContexts.clear();
+@@ -1220,34 +1763,11 @@ namespace gpg::gal
+       // The head keeps the size the window had when the device made it; a resize only remakes the swap chain.
+       swapChain.headWidth = swapChain.extent.width;
+       swapChain.headHeight = swapChain.extent.height;
+-      VkFormatProperties properties{};
+-      Vk().vkGetPhysicalDeviceFormatProperties(mPhysical, swapChain.format, &properties);
+-      constexpr VkFormatFeatureFlags kBlit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+-      swapChain.scaled = gpg::gal::gVulkanScaledPresent && (properties.optimalTilingFeatures & kBlit) == kBlit;
+-      std::vector<RenderTargetVulkan::Buffer> buffers;
+-      if (swapChain.scaled) {
+-        buffers.push_back(CreateColorTargetImage(swapChain.format, swapChain.headWidth, swapChain.headHeight));
+-      }
+-      for (const VkImage image : swapChain.images) {
+-        if (swapChain.scaled) {
+-          break;
+-        }
+-        RenderTargetVulkan::Buffer buffer;
+-        buffer.image.image = image;
+-        buffer.image.owned = false;
+-        buffer.image.format = swapChain.format;
+-        buffer.image.width = swapChain.extent.width;
+-        buffer.image.height = swapChain.extent.height;
+-        buffer.image.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+-        VkImageViewCreateInfo view{};
+-        view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+-        view.image = image;
+-        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+-        view.format = swapChain.format;
+-        view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U};
+-        CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkCreateImageView(mDevice, &view, nullptr, &buffer.view));
+-        buffers.push_back(buffer);
+-      }
++      // Android client build: the head draws into the swap chain's images (ren_VulkanScaledPresent is
++      // not taken). TestCooperativeLevel rebinds them when the surface comes and goes, a new size goes
++      // through InitContext, and a phone saves the copy to the window's image each frame.
++      swapChain.scaled = false;
++      std::vector<RenderTargetVulkan::Buffer> buffers = BackBuffers(swapChain);
+       OutputContext& output = mHeadOutputContexts[headIndex];
+       auto* const target =
+         new RenderTargetVulkan(std::move(buffers), DXGI_FORMAT_B8G8R8A8_UNORM, static_cast<int>(headIndex));
+@@ -1361,9 +1881,7 @@ namespace gpg::gal
+     for (int headIndex = 0; headIndex < context->GetHeadCount(); ++headIndex) {
+       SwapChain& swapChain = mSwapChains[static_cast<std::size_t>(headIndex)];
+       swapChain.window = context->GetHead(static_cast<std::uint32_t>(headIndex)).mWindow;
+-      VkResult result = VK_SUCCESS;
+-      swapChain.surface = vulkan::CreateWindowSurface(mInstance, swapChain.window, result);
+-      CheckVk("DeviceVulkan.cpp", __LINE__, result);
++      WaitForSurface(swapChain);
+     }
+     PickPhysicalDevice(context->mAdapter);
+     CreateLogicalDevice();
+@@ -1373,13 +1891,15 @@ namespace gpg::gal
+     CreateNullImages();
+     CreateGpuDrivenObjects();
+     CreateRayTracingObjects();
++    // Android client build: before the swap chains. It takes the engine's context whole, and they give
++    // the heads the surface's size (CreateSwapChain).
++    CheckAvailableFormats(context);
+     CreateSwapChains(*context);
+     AcquireNextImages();
+ 
+     std::fill(std::begin(mStreamFrequencies), std::end(mStreamFrequencies), 0);
+     mPipelineState.reset(new PipelineStateVulkan());
+     ResetState();
+-    CheckAvailableFormats(context);
+     CreateRenderTargets();
+     gpg::Logf(
+       "Vulkan: ready (%d head(s), effects through the FAF effect layer, %s SPIR-V, shader cache %s, vsync %s)",
+@@ -1421,20 +1941,13 @@ namespace gpg::gal
+ 
+     // Device-local heaps count as video memory, the rest as shared system
+     // memory; the budget extension adds what the driver allows and uses now.
+-    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
+-    budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+-    VkPhysicalDeviceMemoryProperties2 memory{};
+-    memory.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+-    memory.pNext = mMemoryBudget ? &budget : nullptr;
+-    Vk().vkGetPhysicalDeviceMemoryProperties2(mPhysical, &memory);
+-    for (std::uint32_t heap = 0U; heap < memory.memoryProperties.memoryHeapCount; ++heap) {
+-      const bool local = (memory.memoryProperties.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0U;
+-      (local ? out.dedicatedVideoMemory : out.sharedSystemMemory) += memory.memoryProperties.memoryHeaps[heap].size;
+-      if (mMemoryBudget) {
+-        (local ? out.localBudget : out.nonLocalBudget) += budget.heapBudget[heap];
+-        (local ? out.localUsage : out.nonLocalUsage) += budget.heapUsage[heap];
+-      }
+-    }
++    const MemoryBudget memory = ReadMemoryBudget(Vk().vkGetPhysicalDeviceMemoryProperties2, mPhysical, mMemoryBudget);
++    out.dedicatedVideoMemory += memory.local;
++    out.sharedSystemMemory += memory.nonLocal;
++    out.localBudget += memory.localBudget;
++    out.localUsage += memory.localUsage;
++    out.nonLocalBudget += memory.nonLocalBudget;
++    out.nonLocalUsage += memory.nonLocalUsage;
+ 
+     if (!mSwapChains.empty()) {
+       const SwapChain& swapChain = mSwapChains.front();
+@@ -1479,14 +1992,14 @@ namespace gpg::gal
+       info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+       info.commandBufferCount = 1U;
+       VkCommandBuffer buffer = VK_NULL_HANDLE;
+-      CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkAllocateCommandBuffers(mDevice, &info, &buffer));
++      CheckCommandBuffer(Vk().vkAllocateCommandBuffers(mDevice, &info, &buffer), __LINE__);
+       frame.buffers.push_back(buffer);
+     }
+     mCommands = frame.buffers[frame.used++];
+     VkCommandBufferBeginInfo begin{};
+     begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+-    CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkBeginCommandBuffer(mCommands, &begin));
++    CheckCommandBuffer(Vk().vkBeginCommandBuffer(mCommands, &begin), __LINE__);
+     mViewportDirty = true;
+   }
+ 
+@@ -1496,7 +2009,7 @@ namespace gpg::gal
+   )
+   {
+     EndRendering();
+-    CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkEndCommandBuffer(mCommands));
++    CheckCommandBuffer(Vk().vkEndCommandBuffer(mCommands), __LINE__);
+ 
+     std::vector<VkSemaphoreSubmitInfo> waits;
+     std::vector<VkSemaphoreSubmitInfo> signals;
+@@ -1511,7 +2024,8 @@ namespace gpg::gal
+         semaphore.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+         waits.push_back(semaphore);
+       }
+-      if (present && swapChain.hasImage) {
++      // Android client build: a held frame is not presented (PipelineStartHold), and nothing waits for its signal.
++      if (present && !mFrameHeld && ImageIsDrawn(index)) {
+         VkSemaphoreSubmitInfo semaphore{};
+         semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+         semaphore.semaphore = swapChain.renderFinished[swapChain.acquired];
+@@ -1538,7 +2052,7 @@ namespace gpg::gal
+     submit.pCommandBufferInfos = &commands;
+     submit.signalSemaphoreInfoCount = static_cast<std::uint32_t>(signals.size());
+     submit.pSignalSemaphoreInfos = signals.data();
+-    CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkQueueSubmit2(mQueue, 1U, &submit, VK_NULL_HANDLE));
++    CheckCommandBuffer(Vk().vkQueueSubmit2(mQueue, 1U, &submit, VK_NULL_HANDLE), __LINE__);
+     frame.serial = serial;
+     // Waited once; later submissions of the frame need not wait again.
+     for (SwapChain& swapChain : mSwapChains) {
+@@ -1572,7 +2086,7 @@ namespace gpg::gal
+     info.semaphoreCount = 1U;
+     info.pSemaphores = &mTimeline;
+     info.pValues = &serial;
+-    CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkWaitSemaphores(mDevice, &info, ~0ULL));
++    CheckCommandBuffer(Vk().vkWaitSemaphores(mDevice, &info, ~0ULL), __LINE__);
+   }
+ 
+   void DeviceVulkan::CollectCompleted()
+@@ -1609,8 +2123,8 @@ namespace gpg::gal
+     Frame& frame = mFrames[mFrameIndex];
+     for (std::size_t index = 0U; index < mSwapChains.size(); ++index) {
+       SwapChain& swapChain = mSwapChains[index];
+-      swapChain.hasImage = false;
+-      if (swapChain.swapchain == VK_NULL_HANDLE) {
++      // Android client build: an image that was not shown stays for the frame that draws it (Present).
++      if (swapChain.hasImage || swapChain.swapchain == VK_NULL_HANDLE) {
+         continue;
+       }
+       // A scaled head's swap chain follows the window: made again once it's out of date (only the window's
+@@ -1642,10 +2156,14 @@ namespace gpg::gal
+         }
+       } else if (result == VK_ERROR_OUT_OF_DATE_KHR && swapChain.scaled) {
+         swapChain.stale = true;
++      } else if (result == VK_ERROR_DEVICE_LOST) {
++        CheckVk("DeviceVulkan.cpp", __LINE__, result);
+       } else {
+         gpg::Warnf(
+           "Vulkan: acquiring head %u's image failed (%s)", static_cast<unsigned>(index), vulkan::ResultName(result)
+         );
++        // Android client build: TestCooperativeLevel takes the next surface.
++        swapChain.stale = true;
+       }
+     }
+   }
+@@ -1657,6 +2175,13 @@ namespace gpg::gal
+     return (swapChain < mSwapChains.size()) ? mSwapChains[swapChain].acquired : 0U;
+   }
+ 
++  bool DeviceVulkan::HasAcquiredImage(
++    const std::uint32_t swapChain
++  ) const noexcept
++  {
++    return swapChain < mSwapChains.size() && mSwapChains[swapChain].hasImage;
++  }
++
+   vulkan::UploadAllocation DeviceVulkan::AllocateUpload(
+     const VkDeviceSize bytes,
+     const VkDeviceSize alignment
+@@ -1713,6 +2238,23 @@ namespace gpg::gal
+     Vk().vkCmdPipelineBarrier2(mCommands, &dependency);
+   }
+ 
++  void DeviceVulkan::HostReadBarrier()
++  {
++    // A semaphore wait and coherent memory do not make a device's writes available to the host: a
++    // phone's GPU may still hold them in caches that a submission's end does not flush.
++    VkMemoryBarrier2 barrier{};
++    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
++    barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
++    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
++    barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
++    barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
++    VkDependencyInfo dependency{};
++    dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
++    dependency.memoryBarrierCount = 1U;
++    dependency.pMemoryBarriers = &barrier;
++    Vk().vkCmdPipelineBarrier2(mCommands, &dependency);
++  }
++
+   void DeviceVulkan::UploadBuffer(
+     vulkan::TrackedBuffer& destination,
+     const VkDeviceSize offset,
+@@ -1879,9 +2421,17 @@ namespace gpg::gal
+     const std::uint32_t height = std::max(1U, destination.height >> level);
+     const std::uint32_t depth = std::max(1U, destination.depth >> level);
+     const dxgi::LevelLayout layout = dxgi::ComputeLevelLayout(format, width, height);
+-    const VkDeviceSize bytes = static_cast<VkDeviceSize>(layout.ByteSize()) * depth;
++    // Android client build: a BC level for an R8G8B8A8 image goes up as the texels a device with
++    // BC textures would sample.
++    const bool decoded = DecodedOnCpu(format, destination.format);
++    const VkDeviceSize bytes =
++      decoded ? static_cast<VkDeviceSize>(width) * height * 4U : static_cast<VkDeviceSize>(layout.ByteSize()) * depth;
+     const vulkan::UploadAllocation upload = AllocateUpload(bytes, 16U);
+-    std::memcpy(upload.cpu, data, static_cast<std::size_t>(bytes));
++    if (decoded) {
++      imaging::DecodeBcLevel(format, data, layout.rowPitch, width, height, upload.cpu);
++    } else {
++      std::memcpy(upload.cpu, data, static_cast<std::size_t>(bytes));
++    }
+     EndRendering();
+     TransitionForTransferWrite(destination);
+     VkBufferImageCopy region{};
+@@ -1905,10 +2455,13 @@ namespace gpg::gal
+     const std::uint32_t width = std::max(1U, source.width >> level);
+     const std::uint32_t height = std::max(1U, source.height >> level);
+     const dxgi::LevelLayout layout = dxgi::ComputeLevelLayout(format, width, height);
++    // Android client build: BC data held as R8G8B8A8 comes back compressed again (lossy, as
++    // D3DX would compress it).
++    const bool decoded = DecodedOnCpu(format, source.format);
+     vulkan::TrackedBuffer readback;
+     VkBufferCreateInfo info{};
+     info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+-    info.size = layout.ByteSize();
++    info.size = decoded ? static_cast<VkDeviceSize>(width) * height * 4U : layout.ByteSize();
+     info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+     CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkCreateBuffer(mDevice, &info, nullptr, &readback.buffer));
+     VkMemoryRequirements requirements{};
+@@ -1929,8 +2482,20 @@ namespace gpg::gal
+     Vk().vkCmdCopyImageToBuffer(
+       mCommands, source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1U, &region
+     );
++    HostReadBarrier();
+     Submit(true, false);
+-    bytes.assign(readback.memory.mapped, readback.memory.mapped + layout.ByteSize());
++    if (decoded) {
++      bytes.resize(layout.ByteSize());
++      imaging::EncodeBcLevel(format, readback.memory.mapped, width, height, bytes.data(), layout.rowPitch);
++    } else {
++      bytes.assign(readback.memory.mapped, readback.memory.mapped + layout.ByteSize());
++    }
++    // Android client build: an R8G8B8A8 back buffer read as the engine's B8G8R8A8.
++    if (OtherChannelOrder(source.format, vulkan::ToVulkanTexture(format).format)) {
++      for (std::size_t pixel = 0U; pixel + 3U < bytes.size(); pixel += 4U) {
++        std::swap(bytes[pixel], bytes[pixel + 2U]);
++      }
++    }
+     Vk().vkDestroyBuffer(mDevice, readback.buffer, nullptr);
+     mMemory.Free(readback.memory);
+   }
+@@ -1942,6 +2507,10 @@ namespace gpg::gal
+   )
+   {
+     const std::lock_guard<std::recursive_mutex> lock(mMutex);
++    // Android client build: a back buffer without a surface (TestCooperativeLevel) has no image.
++    if (source.image == VK_NULL_HANDLE) {
++      ThrowError("DeviceVulkan.cpp", __LINE__, "the back buffer has no surface");
++    }
+     image.Allocate(format, source.width, source.height, source.mipLevels, source.layers);
+     for (std::uint32_t layer = 0U; layer < source.layers; ++layer) {
+       for (std::uint32_t level = 0U; level < source.mipLevels; ++level) {
+@@ -2003,6 +2572,13 @@ namespace gpg::gal
+     }
+     auto* const target = static_cast<RenderTargetVulkan*>(outputContext_.surface.get());
+     RenderTargetVulkan::Buffer& buffer = target->Current();
++    // Android client build: a back buffer without a surface (TestCooperativeLevel) has no image,
++    // and what would draw into it draws into none, as a lost Direct3D 9 device's draws do nothing.
++    if (buffer.view == VK_NULL_HANDLE) {
++      format = VK_FORMAT_UNDEFINED;
++      image = nullptr;
++      return VK_NULL_HANDLE;
++    }
+     format = buffer.image.format;
+     image = &buffer.image;
+     width = buffer.image.width;
+@@ -2295,12 +2871,27 @@ namespace gpg::gal
+     } else {
+       ThrowError("DeviceVulkan.cpp", __LINE__, "invalid source specified for texture data");
+     }
+-    const vulkan::TextureFormat format = vulkan::ToVulkanTexture(dxgiFormat);
++    vulkan::TextureFormat format = vulkan::ToVulkanTexture(dxgiFormat);
+     if (format.format == VK_FORMAT_UNDEFINED) {
+       char message[128]{};
+       std::snprintf(message, sizeof(message), "unsupported texture format (DXGI %d)", static_cast<int>(dxgiFormat));
+       ThrowError("DeviceVulkan.cpp", __LINE__, message);
+     }
++    // Android client build: a device without BC textures (CreateLogicalDevice) cannot sample one.
++    // BC1 to BC3, the game's DXT1 to DXT5, are held as R8G8B8A8 there and decoded on the CPU as
++    // they go up (UploadImageLevel); the engine still sees the BC format.
++    if (dxgi::IsBlockCompressed(dxgiFormat) && !mBcTextures) {
++      const bool srgb = dxgiFormat == DXGI_FORMAT_BC1_UNORM_SRGB || dxgiFormat == DXGI_FORMAT_BC2_UNORM_SRGB ||
++        dxgiFormat == DXGI_FORMAT_BC3_UNORM_SRGB;
++      if (depth == 1U && DecodedOnCpu(dxgiFormat, srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM)) {
++        format.format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
++      } else {
++        char message[640]{};
++        std::snprintf(message, sizeof(message), "texture %s is BC compressed (DXGI %d), which this device cannot sample",
++                      context->location_.c_str(), static_cast<int>(dxgiFormat));
++        ThrowError("DeviceVulkan.cpp", __LINE__, message);
++      }
++    }
+ 
+     vulkan::TrackedImage tracked;
+     VkImageCreateInfo info{};
+@@ -2486,10 +3077,26 @@ namespace gpg::gal
+     const bool scale
+   )
+   {
++    // Android client build: a back buffer without a surface (TestCooperativeLevel) has no image.
++    if (source.image == VK_NULL_HANDLE || destination.image == VK_NULL_HANDLE) {
++      return;
++    }
+     EndRendering();
+     Transition(source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+     TransitionForTransferWrite(destination);
+-    if (!scale) {
++    if (!scale && OtherChannelOrder(source.format, destination.format)) {
++      // Android client build: the same pixels in another channel order (an R8G8B8A8 back buffer,
++      // CreateSwapChain). vkCmdCopyImage copies bits, a blit converts. Only GetRenderTargetData
++      // gets here, with no rects: StretchRect stretches between two formats.
++      VkImageBlit region{};
++      region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U};
++      region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U};
++      region.srcOffsets[1] = {static_cast<std::int32_t>(std::min(source.width, destination.width)),
++                              static_cast<std::int32_t>(std::min(source.height, destination.height)), 1};
++      region.dstOffsets[1] = region.srcOffsets[1];
++      Vk().vkCmdBlitImage(mCommands, source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination.image,
++                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &region, VK_FILTER_NEAREST);
++    } else if (!scale) {
+       VkImageCopy region{};
+       region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U};
+       region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U};
+@@ -2770,6 +3377,11 @@ namespace gpg::gal
+     Vk().vkDeviceWaitIdle(mDevice);
+     CollectCompleted();
+     for (std::size_t headIndex = 0U; headIndex < mSwapChains.size(); ++headIndex) {
++      // Android client build: a head without a surface gets its swap chain from TestCooperativeLevel,
++      // and so does one whose surface has gone by now: the engine's things do not wait for it.
++      if (mSwapChains[headIndex].surface == VK_NULL_HANDLE) {
++        continue;
++      }
+       Head& head = mDeviceContext.GetHead(static_cast<std::uint32_t>(headIndex));
+       std::uint32_t width = head.mWidth;
+       std::uint32_t height = head.mHeight;
+@@ -2779,7 +3391,12 @@ namespace gpg::gal
+         width = static_cast<std::uint32_t>(std::max<LONG>(client.right - client.left, 1));
+         height = static_cast<std::uint32_t>(std::max<LONG>(client.bottom - client.top, 1));
+       }
+-      CreateSwapChain(mSwapChains[headIndex], width, height);
++      try {
++        CreateSwapChain(mSwapChains[headIndex], width, height);
++      } catch (const Error& error) {
++        gpg::Warnf("Vulkan: head %u's swap chain failed (%s)", static_cast<unsigned>(headIndex), error.what());
++        DestroySwapChain(mSwapChains[headIndex], false);
++      }
+     }
+     // The acquire semaphores of the old images may be signalled: start the frame over.
+     Submit(true, false);
+@@ -2793,9 +3410,93 @@ namespace gpg::gal
+     Reset(&mDeviceContext);
+   }
+ 
++  void DeviceVulkan::RebindBackBuffer(const std::size_t headIndex)
++  {
++    auto* const target = static_cast<RenderTargetVulkan*>(mHeadOutputContexts[headIndex].surface.get());
++    for (RenderTargetVulkan::Buffer& buffer : target->Buffers()) {
++      Retire(buffer.image, buffer.view);
++    }
++    target->Buffers() = BackBuffers(mSwapChains[headIndex]);
++  }
++
++  void DeviceVulkan::ReleaseSurface(const std::size_t headIndex)
++  {
++    SwapChain& swapChain = mSwapChains[headIndex];
++    // The target gives up the images. What is recorded goes to the GPU, unshown, and with it go the views.
++    swapChain.images.clear();
++    swapChain.hasImage = false;
++    RebindBackBuffer(headIndex);
++    Submit(true, false);
++    Vk().vkDeviceWaitIdle(mDevice);
++    DestroySwapChain(swapChain, false);
++  }
++
++  bool DeviceVulkan::AttachSurface(const std::size_t headIndex)
++  {
++    SwapChain& swapChain = mSwapChains[headIndex];
++    std::string failure; // on a surface that is there: one that went is only waited for
++    VkResult result = VK_SUCCESS;
++    swapChain.surface = vulkan::CreateWindowSurface(mInstance, swapChain.window, result);
++    if (swapChain.surface != VK_NULL_HANDLE) {
++      try {
++        CreateSwapChain(swapChain, swapChain.extent.width, swapChain.extent.height);
++        RebindBackBuffer(headIndex);
++        mSurfaceFailingSince = 0U;
++        return true;
++      } catch (const Error& error) {
++        if (vulkan::WindowSurfaceIsCurrent()) {
++          failure = error.what();
++        }
++        DestroySwapChain(swapChain, false);
++      }
++    } else if (result != VK_ERROR_SURFACE_LOST_KHR) {
++      failure = vulkan::ResultName(result);
++    }
++
++    // A surface that stays and refuses would leave a black screen over a running game, with nobody
++    // told. It gets a moment, as it can be on its way out.
++    constexpr DWORD kSurfaceFailureMilliseconds = 5000U;
++    const DWORD now = ::GetTickCount();
++    if (failure.empty()) {
++      mSurfaceFailingSince = 0U;
++    } else if (mSurfaceFailingSince == 0U) {
++      mSurfaceFailingSince = now;
++      gpg::Warnf("Vulkan: head %u's surface failed (%s)", static_cast<unsigned>(headIndex), failure.c_str());
++    } else if (now - mSurfaceFailingSince > kSurfaceFailureMilliseconds) {
++      gpg::Die("Vulkan: head %u's surface failed (%s)", static_cast<unsigned>(headIndex), failure.c_str());
++    }
++    return false;
++  }
++
+   int DeviceVulkan::TestCooperativeLevel()
+   {
+-    return 0;
++    // Android client build: the activity's surface comes and goes, where a Windows program's window
++    // stays. A head lets go of a surface that went at a frame's edge, as here, and stands on the
++    // next one as soon as there is one. Until then the engine sees a lost device, as Direct3D 9's
++    // when the display is taken from it. Vulkan loses nothing but the swap chain, so nothing of the
++    // engine's is made anew when the new images are of the old size: Reset is for a new size, which
++    // the head has by then (CreateSwapChain), for Paint's InitContext to lay everything out by.
++    const std::lock_guard<std::recursive_mutex> lock(mMutex);
++    bool attached = false;
++    bool resized = false;
++    for (std::size_t headIndex = 0U; headIndex < mSwapChains.size(); ++headIndex) {
++      SwapChain& swapChain = mSwapChains[headIndex];
++      if (swapChain.surface != VK_NULL_HANDLE && (swapChain.stale || !vulkan::WindowSurfaceIsCurrent())) {
++        ReleaseSurface(headIndex);
++      }
++      if (swapChain.surface == VK_NULL_HANDLE) {
++        const VkExtent2D previous = swapChain.extent;
++        if (!AttachSurface(headIndex)) {
++          return 2;
++        }
++        attached = true;
++        resized = resized || previous.width != swapChain.extent.width || previous.height != swapChain.extent.height;
++      }
++    }
++    if (attached) {
++      AcquireNextImages();
++    }
++    return resized ? 1 : 0;
+   }
+ 
+   void DeviceVulkan::BeginScene() {}
+@@ -2818,7 +3519,7 @@ namespace gpg::gal
+   void DeviceVulkan::DumpBackBufferIfDue()
+   {
+     static const char* const directory = std::getenv("FAF_GAL_DUMP_DIR");
+-    if (directory == nullptr || directory[0] == 0 || mHeadOutputContexts.empty() || !mSwapChains.front().hasImage) {
++    if (directory == nullptr || directory[0] == 0 || mHeadOutputContexts.empty() || !ImageIsDrawn(0U)) {
+       return;
+     }
+     static const DWORD interval = [] {
+@@ -2844,6 +3545,12 @@ namespace gpg::gal
+     WriteBmp(path, image);
+   }
+ 
++  bool DeviceVulkan::ImageIsDrawn(const std::size_t headIndex)
++  {
++    return mSwapChains[headIndex].hasImage &&
++      static_cast<RenderTargetVulkan*>(mHeadOutputContexts[headIndex].surface.get())->Current().image.layout != VK_IMAGE_LAYOUT_UNDEFINED;
++  }
++
+   void DeviceVulkan::LogMemoryIfDue()
+   {
+     // Diagnostics: with FAF_GAL_MEMORY_LOG=<seconds>, as Direct3D 12 logs it.
+@@ -2872,7 +3579,18 @@ namespace gpg::gal
+   {
+     const std::lock_guard<std::recursive_mutex> lock(mMutex);
+     ++mFrameNumber;
+-    mPipelineCacheFile.OnFrame(mDevice, mPipelineCache);
++    // Android client build (PipelineStartHold): a frame drawn while the session's start waits for its pipelines is not
++    // shown, and the hold hears what it waited for. Its image stays for the next frame, which draws over it.
++    const bool held = mFrameHeld;
++    if (held) {
++      ReportHeldFrame();
++    }
++    // Android client build: a batch of builds is over once none is pending or waits for its next try.
++    mPipelineCacheFile.OnFrame(
++      mDevice,
++      mPipelineCache,
++      !mPendingPipelines.empty() || gPipelineRetries.Waiting(PipelineRetries::Clock::now()) != 0U
++    );
+     {
+       static const long start = [] {
+         const char* const value = std::getenv("FAF_GAL_TRACE_START");
+@@ -2889,10 +3607,11 @@ namespace gpg::gal
+     LogMemoryIfDue();
+ 
+     for (std::size_t index = 0U; index < mHeadOutputContexts.size(); ++index) {
+-      SwapChain& swapChain = mSwapChains[index];
+-      if (!swapChain.hasImage) {
++      // Android client build: an image nothing drew is not shown, and stays for the frame that draws it.
++      if (held || !ImageIsDrawn(index)) {
+         continue;
+       }
++      SwapChain& swapChain = mSwapChains[index];
+       vulkan::TrackedImage& head =
+         static_cast<RenderTargetVulkan*>(mHeadOutputContexts[index].surface.get())->Current().image;
+       if (swapChain.scaled) {
+@@ -2906,7 +3625,9 @@ namespace gpg::gal
+ 
+     for (std::size_t index = 0U; index < mSwapChains.size(); ++index) {
+       SwapChain& swapChain = mSwapChains[index];
+-      if (!swapChain.hasImage) {
++      // Android client build: Paint presents before it renders, so the first image of a new swap
++      // chain holds nothing yet. It is not shown, and stays for the frame that draws it.
++      if (held || !ImageIsDrawn(index)) {
+         continue;
+       }
+       VkPresentInfoKHR present{};
+@@ -2917,15 +3638,22 @@ namespace gpg::gal
+       present.pSwapchains = &swapChain.swapchain;
+       present.pImageIndices = &swapChain.acquired;
+       const VkResult result = Vk().vkQueuePresentKHR(mQueue, &present);
++      // Android client build: when the image comes back it holds nothing of the next frame.
++      static_cast<RenderTargetVulkan*>(mHeadOutputContexts[index].surface.get())->Current().image.layout = VK_IMAGE_LAYOUT_UNDEFINED;
++      swapChain.hasImage = false;
+       if (result == VK_ERROR_DEVICE_LOST) {
+         CheckVk("DeviceVulkan.cpp", __LINE__, result);
+       } else if (swapChain.scaled && (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)) {
+         swapChain.stale = true;
+       } else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
++        swapChain.stale = true;
+         static int logged = 0;
+         if (logged++ < 8) {
+           gpg::Warnf("Vulkan: present of head %u: %s", static_cast<unsigned>(index), vulkan::ResultName(result));
+         }
++      } else if (PendingDrawStatistics().drawCalls != 0U) {
++        // The engine's first frames are only its clear: this one is a picture.
++        vulkan::WindowSurfacePresented();
+       }
+     }
+ 
+@@ -2935,7 +3663,7 @@ namespace gpg::gal
+     Frame& frame = mFrames[mFrameIndex];
+     WaitForSerial(frame.serial);
+     CollectCompleted();
+-    CheckVk("DeviceVulkan.cpp", __LINE__, Vk().vkResetCommandPool(mDevice, frame.pool, 0U));
++    CheckCommandBuffer(Vk().vkResetCommandPool(mDevice, frame.pool, 0U), __LINE__);
+     frame.used = 0U;
+     for (VkDescriptorPool pool : frame.descriptorPools) {
+       Vk().vkResetDescriptorPool(mDevice, pool, 0U);
+@@ -2948,15 +3676,58 @@ namespace gpg::gal
+     frame.gpuPool = 0U;
+     AcquireNextImages();
+     BeginCommandBuffer();
+-    if (mSkippedDraws != 0U) {
+-      static int logged = 0;
+-      if (logged++ < 10) {
+-        gpg::Warnf(
+-          "Vulkan: %u draw(s) skipped in frame %u (pass without shaders or pipeline)", mSkippedDraws, mFrameNumber
++    // Engine addition: the draws that waited for their pipeline (a worker's build, or the next try of one refused for
++    // want of memory), in a line a second while there are any, with how many of the worker's builds finished in that
++    // time and their mean time, which give its throughput. What is skipped for good has its own line once: a pipeline
++    // that failed (ReportPipelineBuild) and a pass without shaders (BindPass).
++    const auto now = std::chrono::steady_clock::now();
++    PipelineWorker<VkPipeline>& worker = PipelineWorker<VkPipeline>::Instance();
++    if (gWaitingDraws.count == 0U) {
++      gWaitingDraws.since = now;
++      (void)worker.TakeFinished(); // the line's builds are those of its own time
++    } else if (now - gWaitingDraws.since >= std::chrono::seconds(1)) {
++      const PipelineBuildTimes built = worker.TakeFinished();
++      char builds[192] = "none built";
++      if (built.count != 0U) {
++        const int length = std::snprintf(
++          builds,
++          sizeof(builds),
++          "%u built, %.0f ms on average",
++          built.count,
++          std::chrono::duration<double, std::milli>(built.time).count() / built.count
+         );
++        // What the driver said of them: its own time, and how many the pipeline cache had, which should take
++        // milliseconds each.
++        if (built.told != 0U && length > 0 && static_cast<std::size_t>(length) < sizeof(builds)) {
++          std::snprintf(
++            builds + length,
++            sizeof(builds) - static_cast<std::size_t>(length),
++            ", by the driver's count %.0f ms for %u of them, %u from the pipeline cache",
++            std::chrono::duration<double, std::milli>(built.driverTime).count() / built.told,
++            built.told,
++            built.fromCache
++          );
++        }
+       }
+-      mSkippedDraws = 0U;
++      gpg::Logf(
++        "Vulkan: %u draw(s) waited for their pipeline in %.1f s (%zu pending, %zu to be tried again; %s)",
++        gWaitingDraws.count,
++        std::chrono::duration<double>(now - gWaitingDraws.since).count(),
++        mPendingPipelines.size(),
++        gPipelineRetries.Size(),
++        builds
++      );
++      gWaitingDraws = WaitingDraws{0U, now};
++    }
++    mSkippedDraws = 0U;
++    // Android client build: the next frame is held while the session's start is (PipelineStartHold); its builds are
++    // counted from where the hold's first frame began.
++    const bool holdNext = gPipelineStartHold.Holding();
++    if (holdNext && !mFrameHeld) {
++      mHeldFrom = worker.Total();
+     }
++    mFrameHeld = holdNext;
++    mFrameWaitedDraws = 0U;
+   }
+ 
+   void DeviceVulkan::SetCursor(
+@@ -3395,6 +4166,24 @@ namespace gpg::gal
+     bound.valid = bound.vertexShader != nullptr && bound.vertexShader->succeeded &&
+       (bound.pixelShader == nullptr || bound.pixelShader->succeeded) && (!tessellated || mTessellationSupported) &&
+       (bound.hullShader == nullptr || (bound.hullShader->succeeded && bound.domainShader->succeeded));
++    // Engine addition: a pass whose draws are skipped (PrepareDraw) says so once, and why.
++    if (!bound.valid) {
++      static std::set<std::tuple<const effects::EffectProgram*, std::uint32_t, std::uint32_t>> said;
++      if (said.emplace(&program, technique, pass).second) {
++        const char* const why = (bound.vertexShader == nullptr)             ? "it has no vertex shader"
++          : !bound.vertexShader->succeeded                                  ? "its vertex shader did not compile"
++          : (bound.pixelShader != nullptr && !bound.pixelShader->succeeded) ? "its pixel shader did not compile"
++          : (tessellated && !mTessellationSupported) ? "it is tessellated, and the device has no tessellation"
++                                                     : "its hull or domain shader did not compile";
++        gpg::Warnf(
++          "Vulkan: the draws of %s technique \"%s\" pass \"%s\" are skipped: %s",
++          program.Name().c_str(),
++          program.Description().techniques[technique].name.c_str(),
++          passDesc.name.c_str(),
++          why
++        );
++      }
++    }
+ 
+     ProgramState& state = StateFor(program);
+     effects::ParameterStore& parameters = program.Parameters();
+@@ -3615,7 +4404,8 @@ namespace gpg::gal
+     const effects::SpirvInterface& vertexInterface = InterfaceOf(*vertex);
+     const effects::SpirvInterface& pixelInterface = InterfaceOf(entry);
+     std::map<std::uint32_t, std::uint32_t> locations;
+-    std::uint32_t spare = 31U;
++    // Android client build: from the device's last location, as a phone may have fewer than 32.
++    std::uint32_t spare = mProperties.limits.maxFragmentInputComponents / 4U - 1U;
+     for (const effects::SpirvInterfaceVariable& input : pixelInterface.inputs) {
+       if (input.builtIn) {
+         continue;
+@@ -3743,6 +4533,19 @@ namespace gpg::gal
+       mPipelineMemo.Store(inputs, found->second);
+       return found->second;
+     }
++    // Engine addition: a build's end (KeepBuilt); true says that its draws wait for its next try meanwhile.
++    const auto keep = [this](const std::string& done, const VkPipeline built, const PipelineBuildEnd end) {
++      return KeepBuilt(done, built, end);
++    };
++    // What the log's lines of this pipeline name (ReportPipelineBuild).
++    const auto reportFor = [this, &pass] {
++      return PipelineReport{
++        PassLabel(*pass.program, *pass.vertexShader, pass.pixelShader, mBoundFormat),
++        Vk().vkGetPhysicalDeviceMemoryProperties2,
++        mPhysical,
++        mMemoryBudget,
++      };
++    };
+     // Engine addition (ren_AsyncPipelines): one a worker is building is taken once it is done; until then the draw
+     // is skipped.
+     const bool defer = PipelinesMayDefer();
+@@ -3752,15 +4555,26 @@ namespace gpg::gal
+         mPipelineDeferred = true;
+         return VK_NULL_HANDLE;
+       }
+-      const VkPipeline built = TakeBuiltPipeline(pending->second);
++      PipelineBuildEnd end = PipelineBuildEnd::kRefused;
++      const VkPipeline built = TakeBuiltPipeline(pending->second, &end);
+       mPendingPipelines.erase(pending);
+-      mPipelines.emplace(std::move(key.Key()), built);
+-      return built;
++      if (keep(key.Key(), built, end)) {
++        mPipelineDeferred = defer;
++        return VK_NULL_HANDLE;
++      }
++      return (end == PipelineBuildEnd::kBuilt) ? built : VK_NULL_HANDLE;
++    }
++    // One the driver refused for want of memory waits for its next try, and its last try is made in place.
++    const PipelineRetries::Turn turn = gPipelineRetries.TurnOf(key.Key(), PipelineRetries::Clock::now());
++    if (turn == PipelineRetries::Turn::kWaiting) {
++      mPipelineDeferred = defer;
++      return VK_NULL_HANDLE;
+     }
+-    if (defer && mPendingPipelines.size() >= kMaxPendingPipelines) {
+-      CollectFinishedPipelines(mPendingPipelines, mPipelines); // finished builds free their slots
++    const bool deferBuild = defer && turn != PipelineRetries::Turn::kLast;
++    if (deferBuild && mPendingPipelines.size() >= kMaxPendingPipelines) {
++      SettleFinishedPipelines(mPendingPipelines, keep); // finished builds free their slots
+     }
+-    if (defer && mPendingPipelines.size() >= kMaxPendingPipelines) {
++    if (deferBuild && mPendingPipelines.size() >= kMaxPendingPipelines) {
+       mPipelineDeferred = true;
+       return VK_NULL_HANDLE; // the workers are busy: asked again next frame
+     }
+@@ -3877,7 +4691,8 @@ namespace gpg::gal
+     raster.depthBiasEnable =
+       (rasterizer.depthBias != 0 || rasterizer.slopeScaledDepthBias != 0.0f) ? VK_TRUE : VK_FALSE;
+     raster.depthBiasConstantFactor = static_cast<float>(rasterizer.depthBias);
+-    raster.depthBiasClamp = rasterizer.depthBiasClamp;
++    // Android client build: without the feature a pipeline's clamp has to be 0.
++    raster.depthBiasClamp = mDepthBiasClamp ? rasterizer.depthBiasClamp : 0.0f;
+     raster.depthBiasSlopeFactor = rasterizer.slopeScaledDepthBias;
+     raster.lineWidth = 1.0f;
+     VkPipelineMultisampleStateCreateInfo multisample{};
+@@ -3951,7 +4766,7 @@ namespace gpg::gal
+     info.pColorBlendState = &colorBlend;
+     info.pDynamicState = &dynamic;
+     info.layout = EffectPipelineLayout();
+-    if (defer) {
++    if (deferBuild) {
+       // The job owns copies of every structure the create info points at (the shader modules are the device's and
+       // outlive it: teardown collects pending jobs first). The pipeline cache synchronizes itself.
+       struct Job
+@@ -4019,40 +4834,57 @@ namespace gpg::gal
+       const PFN_vkCreateGraphicsPipelines create = Vk().vkCreateGraphicsPipelines;
+       const VkDevice device = mDevice;
+       const VkPipelineCache cache = mPipelineCache;
+-      std::string name = pass.program->Name();
+       const std::uint32_t format = mBoundFormat;
+-      mPendingPipelines.emplace(
+-        std::move(key.Key()), std::async(std::launch::async, [job, create, device, cache, name, format] {
+-        VkPipeline built = VK_NULL_HANDLE;
+-        const VkResult made = create(device, cache, 1U, &job->info, nullptr, &built);
+-        if (made != VK_SUCCESS) {
+-          gpg::Warnf(
+-            "Vulkan: pipeline for %s (vertex format %u) failed: %s", name.c_str(), format, vulkan::ResultName(made)
++      const unsigned refusals = gPipelineRetries.Refusals(key.Key());
++      try {
++        // Its slot first (PostPendingPipeline): a job the device does not hold would outlive it, and build twice.
++        PostPendingPipeline(mPendingPipelines, key.Key(), [&] {
++          return PipelineWorker<VkPipeline>::Instance().Post(
++            std::packaged_task<VkPipeline()>([job, create, device, cache, format, refusals, report = reportFor()] {
++            VkPipeline made = VK_NULL_HANDLE;
++            BuildFeedback feedback;
++            const VkResult result = CreateGraphicsPipeline(create, device, cache, job->info, format, made, feedback);
++            if (feedback.told) {
++              PipelineWorker<VkPipeline>::Told(feedback.fromCache, feedback.driverTime);
++            }
++            if (PipelineBuildIsNews(refusals, result)) {
++              ReportPipelineBuild(report, refusals, result);
++            }
++            if (result != VK_SUCCESS) {
++              throw PipelineRefused{OutOfMemory(result)}; // kept as a failure when taken, or tried again (above)
++            }
++            return made;
++          })
+           );
+-          built = VK_NULL_HANDLE; // cached as a failure when taken, as below
++        });
++        mPipelineDeferred = true;
++        return VK_NULL_HANDLE;
++      } catch (const std::exception& error) {
++        // No thread to build on (std::system_error), or no memory for the build's slot or job (std::bad_alloc): in
++        // place, below, where a refusal for want of memory is tried again later.
++        static bool logged = false;
++        if (!logged) {
++          logged = true;
++          gpg::Warnf("Vulkan: the pipeline worker cannot take a build (%s); it is built in place", error.what());
+         }
+-        return built;
+-      })
+-      );
+-      mPipelineDeferred = true;
+-      return VK_NULL_HANDLE;
++      }
+     }
+     VkPipeline pipeline = VK_NULL_HANDLE;
+-    const VkResult result = Vk().vkCreateGraphicsPipelines(mDevice, mPipelineCache, 1U, &info, nullptr, &pipeline);
+-    if (result != VK_SUCCESS) {
+-      static int logged = 0;
+-      if (logged++ < 16) {
+-        gpg::Warnf(
+-          "Vulkan: pipeline for %s (vertex format %u) failed: %s",
+-          pass.program->Name().c_str(),
+-          mBoundFormat,
+-          vulkan::ResultName(result)
+-        );
+-      }
+-      pipeline = VK_NULL_HANDLE;
++    const unsigned refusals = gPipelineRetries.Refusals(key.Key());
++    BuildFeedback feedback;
++    const auto buildStart = std::chrono::steady_clock::now();
++    const VkResult result = CreateGraphicsPipeline(
++      Vk().vkCreateGraphicsPipelines, mDevice, mPipelineCache, info, mBoundFormat, pipeline, feedback
++    );
++    if (PipelineBuildIsNews(refusals, result)) {
++      ReportPipelineBuild(reportFor(), refusals, result);
++    }
++    ReportSlowBuildInPlace(reportFor, std::chrono::steady_clock::now() - buildStart, feedback);
++    if (keep(key.Key(), pipeline, EndOf(result))) {
++      mPipelineDeferred = defer;
++      return VK_NULL_HANDLE;
+     }
+-    mPipelines.emplace(std::move(key.Key()), pipeline);
+-    return pipeline;
++    return (result == VK_SUCCESS) ? pipeline : VK_NULL_HANDLE;
+   }
+ 
+   void DeviceVulkan::CollectPendingPipelines() noexcept
+@@ -4065,6 +4897,44 @@ namespace gpg::gal
+     mPendingPipelines.clear();
+   }
+ 
++  bool DeviceVulkan::KeepBuilt(
++    const std::string& key,
++    const VkPipeline built,
++    const PipelineBuildEnd end
++  )
++  {
++    if (end == PipelineBuildEnd::kRefusedForNow && gPipelineRetries.Refused(key, PipelineRetries::Clock::now())) {
++      return true;
++    }
++    gPipelineRetries.Forget(key);
++    mPipelines.emplace(key, (end == PipelineBuildEnd::kBuilt) ? built : VK_NULL_HANDLE);
++    return false;
++  }
++
++  void DeviceVulkan::ReportHeldFrame()
++  {
++    // A build no draw of the frame asked for again would wait in its slot: the hold counts what is still building, and of
++    // the refused ones those whose next try is still ahead: one that no draw asks for again stays as long as the device.
++    const auto keep = [this](const std::string& key, const VkPipeline built, const PipelineBuildEnd end) {
++      (void)KeepBuilt(key, built, end);
++    };
++    SettleFinishedPipelines(mPendingPipelines, keep);
++    PipelineHoldFrame frame;
++    frame.waited = mFrameWaitedDraws;
++    frame.pending = mPendingPipelines.size();
++    frame.retries = gPipelineRetries.Waiting(PipelineRetries::Clock::now());
++    frame.built = PipelineWorker<VkPipeline>::Instance().Total().Since(mHeldFrom);
++    gPipelineStartHold.FrameDrawn(frame);
++  }
++
++  void DeviceVulkan::SavePipelineCache() noexcept
++  {
++    const std::lock_guard<std::recursive_mutex> lock(mMutex);
++    if (mPipelineCache != VK_NULL_HANDLE) {
++      mPipelineCacheFile.Flush(mDevice, mPipelineCache);
++    }
++  }
++
+   bool DeviceVulkan::PrepareDraw(
+     const std::uint32_t topologyToken,
+     const bool indexed
+@@ -4081,6 +4951,11 @@ namespace gpg::gal
+     if (mPass.hullShader != nullptr) {
+       // A tessellated pass draws each triangle of a list as one 3-point patch.
+       if (topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) {
++        static bool said = false;
++        if (!said) {
++          said = true;
++          gpg::Warnf("Vulkan: a tessellated pass's draws of other primitives than a triangle list are skipped");
++        }
+         ++mSkippedDraws;
+         return false;
+       }
+@@ -4142,8 +5017,14 @@ namespace gpg::gal
+     mPipelineDeferred = false;
+     const VkPipeline pipeline = PipelineFor(mPass, topology);
+     if (pipeline == VK_NULL_HANDLE) {
+-      // Waiting for a worker's pipeline (ren_AsyncPipelines) is expected, not the broken pass the warning reports.
+-      ++(mPipelineDeferred ? mDeferredDraws : mSkippedDraws);
++      // Waiting for a pipeline (ren_AsyncPipelines, PipelineRetries) is expected, and reported once a second (Present).
++      if (mPipelineDeferred) {
++        ++mDeferredDraws;
++        ++gWaitingDraws.count;
++        ++mFrameWaitedDraws;
++      } else {
++        ++mSkippedDraws;
++      }
+       return false;
+     }
+     BeginRendering();

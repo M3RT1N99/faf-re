@@ -1,0 +1,27 @@
+diff --git a/src/moho/net/CLobby.cpp b/src/moho/net/CLobby.cpp
+index 6355040b6..ef8653d4f 100644
+--- a/src/moho/net/CLobby.cpp
++++ b/src/moho/net/CLobby.cpp
+@@ -577,6 +577,13 @@ CLobby::~CLobby()
+         peer->peerConnection = nullptr;
+       }
+     }
++    // Destroy lets the connector's thread delete the connections, and with them this receiver's
++    // linkages. ~IMessageReceiver would unlink the same rings further down with no lock in common with
++    // that thread, so they go now: until Destroy only Pull, on this thread, deletes a connection.
++    while (!mLinkages.empty()) {
++      SMsgReceiverLinkage* const linkage = mLinkages.mNext->Get();
++      linkage->mDispatcher->RemoveLinkage(linkage);
++    }
+     connector->Push();
+     connector->Destroy();
+     connector = nullptr;
+@@ -972,7 +979,7 @@ void CLobby::OnNewPeer(
+   const gpg::BinaryReader br{&s};
+ 
+   fa::string name{};
+-  u_long host{0};
++  std::uint32_t host{0}; // four bytes on the wire: SPeer::SendInfoTo
+   u_short port{0};
+   int32_t uid{0};
+ 

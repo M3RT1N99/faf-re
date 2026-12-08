@@ -1,0 +1,77 @@
+diff --git a/src/moho/misc/StartupHelpers.cpp b/src/moho/misc/StartupHelpers.cpp
+index 8a30fc6..c33f3b9 100644
+--- a/src/moho/misc/StartupHelpers.cpp
++++ b/src/moho/misc/StartupHelpers.cpp
+@@ -397,6 +397,12 @@ namespace
+       lua_pushboolean(state, 1);
+       return 1;
+     }
++#if FAFRE_PLATFORM_ANDROID
++    // Android client build: an app has no priority class to set, and Android puts the app in front in its top-app group
++    // itself. Nothing failed, which FAF's init would log as a failure that may impact the framerate.
++    lua_pushboolean(state, 1);
++    return 1;
++#endif
+     const HMODULE kernelModule = ::GetModuleHandleA("kernel32.dll");
+     using SetPriorityClassFn = BOOL(WINAPI*)(HANDLE, DWORD);
+     auto* const setPriorityClass = kernelModule != nullptr
+@@ -423,6 +429,19 @@ namespace
+     }
+ 
+     const DWORD_PTR affinityMask = static_cast<DWORD_PTR>(static_cast<std::uint32_t>(luaL_checknumber(state, 1)));
++#if FAFRE_PLATFORM_ANDROID
++    // Android client build: the app places the threads by the device's classes of cores (moho::gHostThreadPlacement).
++    // FAF's init asks for every CPU but the first two, which a Windows PC's system crowds; on a phone whose first four
++    // cores are little that keeps two of those. Nothing failed, which FAF's init would log as a failure.
++    if (moho::gHostThreadPlacement.load(std::memory_order_acquire) != nullptr) {
++      gpg::Logf(
++        "SetProcessAffinityMask(0x%llX) from Lua is not taken: the app places the threads by the device's classes of cores",
++        static_cast<unsigned long long>(affinityMask)
++      );
++      lua_pushboolean(state, 1);
++      return 1;
++    }
++#endif
+     // Engine change: a server given its CPUs keeps them (ThreadPlacement.h).
+     const BOOL result =
+       moho::ProcessCpusAreLocked() ? TRUE : ::SetProcessAffinityMask(::GetCurrentProcess(), affinityMask);
+@@ -730,12 +749,19 @@ namespace
+     fa::vector<moho::SVFSMountPoint>& mountPoints
+   )
+   {
++#if FAFRE_PLATFORM_ANDROID
++    // Android client build: the process's executable is the app runtime's, /system/bin/app_process64. The program's
++    // path is the one its command line names, as FAF's client starts the game, whose folder the engine takes as its
++    // launch folder (DISK_GetLaunchDir): the app puts the folder there.
++    const std::filesystem::path folder = moho::DISK_GetLaunchDir() / L"fafengine";
++#else
+     std::array<wchar_t, MAX_PATH> modulePath{};
+     const DWORD length = ::GetModuleFileNameW(nullptr, modulePath.data(), static_cast<DWORD>(modulePath.size()));
+     if (length == 0U || length >= modulePath.size()) {
+       return;
+     }
+     const std::filesystem::path folder = std::filesystem::path(modulePath.data()).parent_path() / L"fafengine";
++#endif
+     std::error_code error;
+     if (!std::filesystem::is_directory(folder, error)) {
+       return;
+@@ -3223,14 +3249,16 @@ fa::string moho::FILE_Dir(
+   if (filename == nullptr || filename[0] == '\0') {
+     ThrowStartupFileError("Moho::FILE_Dir", "Null argument.");
+   }
+-  if (filename[0] == '/' && filename[1] != ':' && filename[1] != '/') {
+-    ThrowStartupFileError("Moho::FILE_Dir", "System path expected, got local.");
+-  }
+ 
+   fa::string fileStr;
+   fileStr.assign_owned(filename);
+   gpg::STR_Replace(fileStr, "\\", "/", std::numeric_limits<unsigned int>::max());
+ 
++  // Android client build: a system path has no drive, and starts as a path of the game's own does.
++  if (fileStr.c_str()[0] == '/') {
++    return FILE_DirPrefix(fileStr.c_str());
++  }
++
+   const bool hasDrive = FILE_HasDrive(filename);
+   const bool hasUnc = FILE_HasUNC(filename);
+   constexpr int kPathBufferLen = 260;

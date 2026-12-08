@@ -1,0 +1,308 @@
+diff --git a/src/moho/ui/CUIWorldViewEvents.cpp b/src/moho/ui/CUIWorldViewEvents.cpp
+index b9aa5fb..3259f90 100644
+--- a/src/moho/ui/CUIWorldViewEvents.cpp
++++ b/src/moho/ui/CUIWorldViewEvents.cpp
+@@ -6,6 +6,90 @@
+ #include "platform/Window.h"
+ #endif
+ 
++#include <TapTarget.h>
++
++#include <atomic>
++#include <exception>
++
++// Android client build: placing a building by finger (CUIWorldView::HandleEvent), and what the app,
++// on its own thread, asks about it.
++namespace
++{
++  std::atomic<bool> sPlacingBuilding{false};
++  std::atomic<bool> sGamePlaying{false};
++  std::atomic<moho::CUIWorldView*> sMainWorldView{nullptr};
++  /** A touch host's answer whether the press the world view takes is a finger's (UI_SetFingerPressQuery); none: a mouse's. */
++  std::atomic<bool (*)()> sFingerPress{nullptr};
++
++  /** What the world's next press would be for, if anything: an order, a ping, a building. Ask only with a world view up. */
++  [[nodiscard]] fa::string CommandMode()
++  {
++    moho::UICommandModeData commandMode{};
++    moho::UI_GetCommandMode(commandMode);
++    return commandMode.mMode;
++  }
++
++  [[nodiscard]] bool IsPlacingBuilding()
++  {
++    const fa::string mode = CommandMode();
++    return mode == "build" || mode == "buildanchored";
++  }
++
++  /** The world view a press on this control comes to: a press goes on to the parents, past what does not take it, such as a marker on the map. */
++  [[nodiscard]] moho::CUIWorldView* WorldViewOf(moho::CMauiControl* control)
++  {
++    for (; control != nullptr; control = control->GetParent()) {
++      if (moho::CUIWorldView* const view = dynamic_cast<moho::CUIWorldView*>(control)) {
++        return view;
++      }
++    }
++    return nullptr;
++  }
++
++  [[nodiscard]] taptarget::Box BoxOf(moho::CMauiControl* const control)
++  {
++    return taptarget::Box{
++      moho::CScriptLazyVar_float::GetValue(&control->mLeftLV), moho::CScriptLazyVar_float::GetValue(&control->mTopLV),
++      moho::CScriptLazyVar_float::GetValue(&control->mRightLV), moho::CScriptLazyVar_float::GetValue(&control->mBottomLV)
++    };
++  }
++
++  /**
++   * A window's title or one of its resize edges (lua/maui/window.lua names them so). They take a drag, and a press that moves
++   * nothing does no more than save the window's place, which then counts as the place the user chose.
++   */
++  [[nodiscard]] bool IsWindowHandle(moho::CMauiControl* const control)
++  {
++    const moho::CMauiControl* const parent = control->GetParent();
++    return control->mDebugName == "window title group" || (parent != nullptr && parent->mDebugName == "window resize group");
++  }
++
++  /** A finger's press can act on it: one of the engine's, or by its handlers in Lua (taptarget::ActsOnAPress). */
++  [[nodiscard]] bool IsLive(moho::CMauiControl* const control, const LuaPlus::LuaObject& plainHandler)
++  {
++    if (dynamic_cast<moho::CMauiItemList*>(control) != nullptr || dynamic_cast<moho::CMauiEdit*>(control) != nullptr
++        || dynamic_cast<moho::CMauiScrollbar*>(control) != nullptr) {
++      return true;
++    }
++    LuaPlus::LuaObject handler;
++    LuaPlus::LuaObject wrapped;
++    control->FindScript(&handler, "HandleEvent");
++    control->FindScript(&wrapped, "oldHandleEvent");
++    return !IsWindowHandle(control) && taptarget::ActsOnAPress(handler, wrapped, plainHandler);
++  }
++
++  /** Whether `part` is `whole` or lies within it. */
++  [[nodiscard]] bool IsPartOf(moho::CMauiControl* part, const moho::CMauiControl* const whole)
++  {
++    for (; part != nullptr; part = part->GetParent()) {
++      if (part == whole) {
++        return true;
++      }
++    }
++    return false;
++  }
++} // namespace
++
+ namespace moho
+ {
+   bool ren_BuildGhostsPerBeat = true;
+@@ -19,6 +103,112 @@ namespace moho
+       &ren_BuildGhostsPerBeat
+     );
+   } // namespace
++
++  /** Whether a building's ghost waits to be placed, as the last frame saw it. */
++  bool UI_PlacingBuilding() noexcept
++  {
++    return sPlacingBuilding.load();
++  }
++
++  /**
++   * A touch host's answer to whether the press the world view takes now is a finger's, which in build mode only puts the
++   * building's ghost (HandleEvent). Where no host gave one, every press is a mouse's, as on the PC. On the program's thread.
++   */
++  void UI_SetFingerPressQuery(bool (*const query)()) noexcept
++  {
++    sFingerPress.store(query);
++  }
++
++  /** Whether a game goes on behind the game's UI, as the last frame saw it: not in the menus, and not on the score screen. */
++  bool UI_GamePlaying() noexcept
++  {
++    return sGamePlaying.load();
++  }
++
++  /** Whether a press here would come to a world view, not stay with the UI over it. On the window thread. */
++  bool UI_WorldViewAt(const float x, const float y)
++  {
++    CMauiControl* root = ResolveTopInputCaptureControl();
++    if (root == nullptr && sMainWorldView.load() != nullptr) {
++      root = sMainWorldView.load()->GetRootFrame();
++    }
++    if (root == nullptr) {
++      return false;
++    }
++    return WorldViewOf(CMauiControl::GetTopmostControl(root, x, y)) != nullptr;
++  }
++
++  /** Whether a building's ghost waits now, at this place over the world, where the pointer is with it. On the window thread. */
++  bool UI_GhostWaitsAt(const float x, const float y)
++  {
++    // The menus' Lua has no command mode to ask.
++    return sMainWorldView.load() != nullptr && IsPlacingBuilding() && UI_WorldViewAt(x, y);
++  }
++
++  /**
++   * Where a finger's tap at this place clicks (android/TOUCH_UI.md): the small control it meant, if one is within reach, at the
++   * pixel of it nearest to the tap. Otherwise where it landed: on the minimap; on the world with a command mode armed, which
++   * wants that very place; on what a finger can act on that is not small; on the world far from any small control. False
++   * when there is nothing to click: only a window's title or edge is there. On the window thread.
++   */
++  bool UI_TapTarget(const float x, const float y, const float reach, const float smallSide, float* const targetX, float* const targetY)
++  {
++    *targetX = x;
++    *targetY = y;
++    try {
++      CMauiControl* root = ResolveTopInputCaptureControl();
++      if (root == nullptr && g_UIManager != nullptr && !g_UIManager->mFrames.Empty()) {
++        root = g_UIManager->mFrames[0].get();
++      }
++      if (root == nullptr) {
++        return true;
++      }
++      const LuaPlus::LuaObject plainHandler =
++        SCR_Import(root->mLuaObj.GetActiveState(), "/lua/maui/control.lua")["Control"]["HandleEvent"];
++
++      CMauiControl* const top = CMauiControl::GetTopmostControl(root, x, y);
++      if (CUIWorldView* const view = WorldViewOf(top)) {
++        if (view->IsMiniMap() || !CommandMode().empty()) {
++          return true;
++        }
++      } else if (top != nullptr && IsLive(top, plainHandler) && !BoxOf(top).IsSmall(smallSide)) {
++        return true;
++      }
++      taptarget::Nearest<CMauiControl> nearest(x, y, reach, smallSide);
++      for (CMauiControl* control = root; control != nullptr; control = control->DepthFirstSuccessor(root)) {
++        // Nobody aims at what cannot be seen, such as an unused panel that stands there faded out.
++        if (control->IsHidden() || control->IsHitTestDisabled() || control->GetAlpha() <= 0) {
++          continue;
++        }
++        // Its Top and Bottom only where it may be the one, as the engine's own hit test reads them (Nearest::MayWant).
++        const float left = CScriptLazyVar_float::GetValue(&control->mLeftLV);
++        const float right = CScriptLazyVar_float::GetValue(&control->mRightLV);
++        if (!nearest.MayWant(left, right)) {
++          continue;
++        }
++        const taptarget::Box box{
++          left, CScriptLazyVar_float::GetValue(&control->mTopLV), right, CScriptLazyVar_float::GetValue(&control->mBottomLV)
++        };
++        if (nearest.Wants(box) && IsLive(control, plainHandler)) {
++          // What a press there finds has to be it or a part of it, not what lies over it.
++          const taptarget::Place pixel = box.NearestPixel(x, y);
++          if (IsPartOf(CMauiControl::GetTopmostControl(root, pixel.x, pixel.y), control)) {
++            nearest.Take(control, box);
++          }
++        }
++      }
++      if (nearest.Best() != nullptr) {
++        const taptarget::Place target = nearest.Target();
++        *targetX = target.x;
++        *targetY = target.y;
++        return true;
++      }
++      return top == nullptr || !IsWindowHandle(top);
++    } catch (const std::exception& exception) {
++      gpg::Warnf("UI_TapTarget: %s", exception.what());
++      return true;
++    }
++  }
+ } // namespace moho
+ 
+ namespace
+@@ -896,6 +1086,25 @@ void moho::UIBuildDragger::DragRelease(
+   delete this;
+ }
+ 
++namespace moho
++{
++  /**
++   * Android client build: gives up the line of buildings being drawn, if one is, with nothing built and
++   * no preview left. A dragger's own end leaves the preview to its release. On the window thread.
++   */
++  void UI_CancelBuildDrag()
++  {
++    UIBuildDragger* const dragger = dynamic_cast<UIBuildDragger*>(func_GetCurrentDragger());
++    if (dragger == nullptr) {
++      return;
++    }
++    const Wm3::Vector3f& invalid = InvalidBuildDragVector();
++    dragger->mWldView->mStart = invalid;
++    dragger->mWldView->mEnd = invalid;
++    func_PostDragger(nullptr, nullptr, nullptr);
++  }
++} // namespace moho
++
+ /**
+  * Address: 0x00822F60 (FUN_00822F60)
+  *
+@@ -1853,9 +2062,6 @@ moho::CUIWorldView::CUIWorldView(
+       if (!params["ui_SelectTolerance"].IsNil()) {
+         moho::ui_SelectTolerance = params["ui_SelectTolerance"].GetNumber();
+       }
+-      if (!params["ui_DisableCursorFixing"].IsNil()) {
+-        moho::ui_DisableCursorFixing = params["ui_DisableCursorFixing"].GetBoolean();
+-      }
+       if (!params["ui_ExtractSnapTolerance"].IsNil()) {
+         moho::ui_ExtractSnapTolerance = params["ui_ExtractSnapTolerance"].GetNumber();
+       }
+@@ -1928,6 +2134,13 @@ moho::CUIWorldView::~CUIWorldView()
+   }
+ 
+   ren_Viewport->RemoveWorldView(this);
++
++  // Android client build: a game that ended leaves no frame to say so (UI_PlacingBuilding).
++  sPlacingBuilding.store(false);
++  if (sMainWorldView == this) {
++    sMainWorldView = nullptr;
++    sGamePlaying.store(false);
++  }
+ }
+ 
+ /**
+@@ -3257,7 +3470,11 @@ bool moho::CUIWorldView::HandleEvent(
+   // Ordering matters: this test sits ahead of the left-press one, and a
+   // double-click on any other button falls straight through into the
+   // right-double-click arm at 0x00870F1B.
+-  if (eventData.mEventType == MET_ButtonDClick && eventData.mKeyCode == kPostDraggerLeftButton) {
++  // Android client build: two quick taps are how a finger places a building, and the second is a press
++  // like any other (see the press below).
++  const bool placingAgain =
++    eventData.mEventType == MET_ButtonDClick && eventData.mKeyCode == kPostDraggerLeftButton && IsPlacingBuilding();
++  if (eventData.mEventType == MET_ButtonDClick && eventData.mKeyCode == kPostDraggerLeftButton && !placingAgain) {
+     if (mWldSession->mCurFormation->mReady) {
+       mWldSession->mCurFormation->LuaFinalize();
+       return true;
+@@ -3285,7 +3502,7 @@ bool moho::CUIWorldView::HandleEvent(
+   }
+ 
+   // --- left-button press (0x00870CA4) ------------------------------------
+-  if (eventData.mEventType == MET_ButtonPress && eventData.mKeyCode == kPostDraggerLeftButton) {
++  if ((eventData.mEventType == MET_ButtonPress || placingAgain) && eventData.mKeyCode == kPostDraggerLeftButton) {
+     if (mWldSession->mCurFormation->mReady) {
+       mWldSession->mCurFormation->LuaFinalize();
+       return true;
+@@ -3303,6 +3520,13 @@ bool moho::CUIWorldView::HandleEvent(
+ 
+     case COMMOD_Build:
+     case COMMOD_BuildAnchored:
++      // Android client build: a finger has no hover. Nothing shows where a building would go until
++      // the finger is down, and then the finger covers it. So a finger's press only puts the building's
++      // ghost there, and the app sends a mouse's press for a finger that taps the ghost (TouchInput).
++      // A mouse places at once as ever: only a touch host says that a press is a finger's.
++      if (const auto fingerPress = sFingerPress.load(); fingerPress != nullptr && fingerPress()) {
++        return true;
++      }
+       func_NewUIBuildDragger(GetRootFrame(), mWldSession, &eventData, mCamera.get(), &mBuildDrag);
+       return true;
+ 
+@@ -3428,6 +3652,13 @@ void moho::CUIWorldView::Frame(
+ {
+   func_ProcessMouseScrubbing();
+ 
++  // Android client build: for the app's fingers (UI_PlacingBuilding, UI_WorldViewAt).
++  if (!IsMiniMap()) {
++    sMainWorldView = this;
++    sPlacingBuilding.store(IsPlacingBuilding());
++    sGamePlaying.store(mWldSession->IsGameOver == 0u);
++  }
++
+   if (mCursorInside != 0u && sMouseIsScrubbing == 0u) {
+     UpdateSelection(mWldSession->CursorInfo().mMouseScreenPos);
+     RunScript("OnUpdateCursor");

@@ -1,0 +1,360 @@
+diff --git a/src/moho/sim/ReplayTimeline.cpp b/src/moho/sim/ReplayTimeline.cpp
+index e4f93ae..3b80c92 100644
+--- a/src/moho/sim/ReplayTimeline.cpp
++++ b/src/moho/sim/ReplayTimeline.cpp
+@@ -33,8 +33,10 @@
+ #include <zstd.h>
+ 
+ #include <memory>
++#include <ReplayHold.h>
+ #include "gpg/core/containers/ReadArchive.h"
+ #include "gpg/core/containers/WriteArchive.h"
++#include "gpg/core/utils/Global.h"
+ #include "gpg/core/utils/SharedPtrUtils.h"
+ #include "gpg/core/utils/Logging.h"
+ #include "moho/console/CConCommand.h"
+@@ -57,12 +59,19 @@ namespace moho
+ {
+   namespace
+   {
++#if FAFRE_PLATFORM_ANDROID
++    // Android saves none, whatever this says (REPLAY_MainFrame): 0 says so where nothing sets it. The options' replay
++    // keyframe spacing does, as a replay's UI is made.
++    int replay_KeyframeEvery = 0;
++#else
+     int replay_KeyframeEvery = 300;
++#endif
+     TConVar<int> gTConVar_replay_KeyframeEvery(
+       "replay_KeyframeEvery",
+       "Ticks of a replay between the keyframes the viewer keeps to move back to (300: 30 seconds of game time), more "
+       "when saves get slow. 0: none, "
+-      "and moving back starts from the replay's beginning.",
++      "and moving back starts from the replay's beginning. Android saves none, whatever this says: a save stops the sim "
++      "there for seconds.",
+       &replay_KeyframeEvery
+     );
+ 
+@@ -97,6 +106,24 @@ namespace moho
+     constexpr std::int32_t kMinTicksToMeasure = 50;
+     // A longer way than this from a keyframe plays forward in view: holding it would take too much memory.
+     constexpr std::size_t kMaxHeldBeats = 3000;
++
++    /**
++     * Android client build (upstream PR candidate): what a move back's held beats may take of the engine's heap, as their
++     * count is capped. A Galaxy S22 Ultra's heap grew from 0.39 to 2.4 GB while 786 beats of an 8-player game were held.
++     */
++    int replay_HeldBeatsMaxMB =
++#if FAFRE_PLATFORM_ANDROID
++      0;
++#else
++      1024;
++#endif
++    TConVar<int> gTConVar_replay_HeldBeatsMaxMB(
++      "replay_HeldBeatsMaxMB",
++      "Megabytes the engine's heap may grow by while a move back holds the new sim's beats, the screen keeping what it "
++      "shows, as it holds 3000 at most; then they are applied, a slice a frame, and the rest of the way plays in view. "
++      "0: none are held, and the whole way plays in view, the beats applied as they come.",
++      &replay_HeldBeatsMaxMB
++    );
+     // Beats that can't come for this long mean the replay has ended before its target.
+     constexpr double kFastForwardStallSeconds = 10.0;
+     // A save stops the sim, so the next keyframe waits this many ticks per second the last save took:
+@@ -128,6 +155,16 @@ namespace moho
+     std::int32_t sTargetTick = -1;
+     std::int32_t sStartTick = 0;
+     std::int32_t sHeldTick = -1; // of the new sim's last beat being held
++    // Android client build: the engine's heap at the hold's first beat, and whether the hold's cap was logged.
++    std::size_t sHoldHeapStart = 0;
++    bool sHoldCapSaid = false;
++
++    [[nodiscard]] std::size_t HeapInUse()
++    {
++      gpg::HeapStats heap{};
++      gpg::GetHeapInfo(&heap);
++      return heap.inUse;
++    }
+ 
+     // What a move costs on this machine: first guesses, then what the last moves took.
+     double sLoadSeconds = 5.0;
+@@ -149,6 +186,9 @@ namespace moho
+     Clock::time_point sLastProgress{};
+     std::int32_t sLastProgressTick = 0;
+ 
++    // Engine addition: whether the session the frames play is a replay's (REPLAY_SessionIsReplay).
++    std::atomic<bool> sSessionIsReplay{false};
++
+     bool sLaunchPending = false;
+     bool sRestartWanted = false;
+     bool sRestarting = false;
+@@ -187,6 +227,53 @@ namespace moho
+       }
+     }
+ 
++    // Engine addition: the move under way, for a host that hears the moves (gReplayMoveHook), and whether a cancel set its
++    // target to where its new sim had got to.
++    SReplayMove sMove{};
++    bool sMoveOpen = false;
++    bool sMoveCancelled = false;
++
++    void TellMove()
++    {
++      if (const ReplayMoveHook hook = gReplayMoveHook.load(std::memory_order_acquire); hook != nullptr) {
++        hook(sMove);
++      }
++    }
++
++    /** The move under way, if one is, ended at `tick`: arriving at a target its cancel set is its cancel. */
++    void EndMove(
++      const EReplayMoveStep step,
++      const std::int32_t tick
++    )
++    {
++      if (!sMoveOpen) {
++        return;
++      }
++      sMoveOpen = false;
++      sMove.step = sMoveCancelled && step == EReplayMoveStep::Arrived ? EReplayMoveStep::Cancelled : step;
++      sMove.tick = tick;
++      TellMove();
++    }
++
++    /** A move from `from` to `target` begins, in place of the one under way. */
++    void BeginMove(
++      const std::int32_t from,
++      const std::int32_t target,
++      const bool restarts
++    )
++    {
++      EndMove(EReplayMoveStep::Replaced, from);
++      sMove = SReplayMove{};
++      sMove.restarts = restarts;
++      sMove.fromTick = from;
++      sMove.targetTick = target;
++      sMove.startTick = from;
++      sMove.tick = from;
++      sMoveOpen = true;
++      sMoveCancelled = false;
++      TellMove();
++    }
++
+     /** `replay_keyframes` next to the exe, or in the temporary folder when the exe's folder can't be written. */
+     [[nodiscard]] const std::filesystem::path& KeyframeRoot()
+     {
+@@ -586,6 +673,25 @@ namespace moho
+     void StartKeyframePreparation()
+     {
+       sPrepareStartDue = false;
++#if FAFRE_PLATFORM_ANDROID
++      // Android saves no keyframes (REPLAY_MainFrame), so there are none to prepare, and no hidden process could: the
++      // game is a library in an app's process, whose exe is the app runtime's (/system/bin/app_process64), which plays
++      // no replay, and the fork would copy the app's whole process first. Called once a replay, as it shows, when the
++      // options have set replay_KeyframeEvery (replay_timeline.lua): the replay's line of its keyframes.
++      if (replay_KeyframeEvery > 0) {
++        gpg::Logf(
++          "Replay timeline: no keyframes, though replay_KeyframeEvery %d asks for them: on Android a save stops the sim "
++          "for seconds. Moving back plays the replay again from its start",
++          replay_KeyframeEvery
++        );
++      } else {
++        gpg::Logf(
++          "Replay timeline: no keyframes (replay_KeyframeEvery %d): moving back plays the replay again from its start",
++          replay_KeyframeEvery
++        );
++      }
++      return;
++#endif
+       if (!replay_PrepareKeyframes || replay_KeyframeEvery <= 0) {
+         return;
+       }
+@@ -1021,7 +1127,10 @@ namespace moho
+ 
+     ForgetKeyframes();
+     RemoveLeftoverKeyframes();
++#if !FAFRE_PLATFORM_ANDROID
++    // Android saves none (REPLAY_MainFrame): its one line of them is StartKeyframePreparation's.
+     gpg::Logf("Replay timeline: keyframes go in %s", KeyframeRoot().string().c_str());
++#endif
+     EndSeek();
+     sReplayPath = path;
+     sTotalBeats = gVcrReplayBeats;
+@@ -1067,6 +1176,8 @@ namespace moho
+     if (sRestarting && sHeldTick >= 0 && tick >= sHeldTick) {
+       sTargetTick = tick;
+       sDeferredTarget = -1;
++      sMove.targetTick = tick;
++      sMoveCancelled = false;
+       return;
+     }
+ 
+@@ -1082,9 +1193,11 @@ namespace moho
+     }
+     StartSeekClock(current);
+     if (SeekLoadsKeyframe(current, tick)) {
++      BeginMove(current, tick, true);
+       RequestRestart(tick);
+       return;
+     }
++    BeginMove(current, tick, false);
+     StartFastForward(session, tick);
+   }
+ 
+@@ -1104,9 +1217,12 @@ namespace moho
+   {
+     sDeferredTarget = -1;
+     if (!sRestartWanted && !sRestarting) {
++      // Where the fast-forward's last frame left the session.
++      EndMove(EReplayMoveStep::Cancelled, sLastProgressTick);
+       EndSeek();
+     } else if (sHeldTick >= 0) {
+       sTargetTick = sHeldTick; // stops where the new sim has got to
++      sMoveCancelled = true;
+     }
+   }
+ 
+@@ -1131,11 +1247,22 @@ namespace moho
+     return progress;
+   }
+ 
++  /**
++   * Engine addition: whether the session the frames play is a replay's, as the last one saw it (REPLAY_MainFrame), until
++   * the session's teardown. On any thread, unlike the session: for a host that asks from its own, as the Android app does
++   * to keep a replay's process in the back while one plays.
++   */
++  bool REPLAY_SessionIsReplay() noexcept
++  {
++    return sSessionIsReplay.load();
++  }
++
+   void REPLAY_MainFrame(
+     ISTIDriver& driver,
+     CWldSession& session
+   )
+   {
++    sSessionIsReplay.store(session.IsReplay);
+     if (!session.IsReplay || sReplayPath.empty()) {
+       return;
+     }
+@@ -1163,6 +1290,14 @@ namespace moho
+       return;
+     }
+ 
++#if FAFRE_PLATFORM_ANDROID
++    // A save stops the viewer's sim while it writes (1.3 s, then 3.7 s and 5.2 s on a Galaxy S22 Ultra, as a 14-army
++    // game's keyframes grew to 70 MB), and Android has no hidden process to save them instead
++    // (StartKeyframePreparation): none until a save that does not stop the sim exists, whatever replay_KeyframeEvery
++    // says, as the options set it when a replay's UI is made (300 for their 30 s). Moving back plays the replay again
++    // from its start.
++    return;
++#endif
+     if (replay_KeyframeEvery <= 0 || sKeyframePending || sRestarting) {
+       return;
+     }
+@@ -1179,9 +1314,13 @@ namespace moho
+     }
+     // Or will be: a save stops the sim, which shows.
+ #if !FAFRE_PLATFORM_WINDOWS
+-    // Still running: waitpid reaps nothing yet.
+-    if (replay_KeyframeQuietDisk && sPreparePid > 0 && ::waitpid(sPreparePid, nullptr, WNOHANG) == 0) {
+-      return;
++    // Still running: waitpid reaps nothing yet. A process it has reaped is forgotten: its id is free for another one,
++    // which StopKeyframePreparation's kill would hit.
++    if (replay_KeyframeQuietDisk && sPreparePid > 0) {
++      if (::waitpid(sPreparePid, nullptr, WNOHANG) == 0) {
++        return;
++      }
++      sPreparePid = 0;
+     }
+ #else
+     if (
+@@ -1227,16 +1366,25 @@ namespace moho
+     if (session.mGameTick >= sTargetTick || session.IsGameOver != 0 || stalled) {
+       NoteRunEnd(session.mGameTick);
+       LogSeekArrival(session.mGameTick);
++      EndMove(
++        session.mGameTick >= sTargetTick ? EReplayMoveStep::Arrived
++          : session.IsGameOver != 0      ? EReplayMoveStep::ReplayEnded
++                                         : EReplayMoveStep::Stalled,
++        session.mGameTick
++      );
+       EndSeek();
+     }
+   }
+ 
+   void REPLAY_OnTeardown()
+   {
++    // Each teardown ends the session the frames played, also the one before a replay's own starts.
++    sSessionIsReplay.store(false);
+     // The teardown before this replay's session starts, not the end of the replay.
+     if (sLaunchPending) {
+       return;
+     }
++    EndMove(EReplayMoveStep::Left, sHeldTick >= 0 ? sHeldTick : sLastProgressTick);
+     ForgetKeyframes();
+     RemoveLeftoverKeyframes();
+     EndSeek();
+@@ -1261,6 +1409,12 @@ namespace moho
+       sRunStart = Clock::now();
+       sRunStartTick = tick;
+       sLoadSeconds = std::chrono::duration<double>(sRunStart - sRestartAsked).count();
++      // Android client build: the held beats' heap counts from the hold's first beat (replay_HeldBeatsMaxMB).
++      sHoldHeapStart = HeapInUse();
++      sHoldCapSaid = false;
++      // The move's play begins here, after its new sim's load.
++      sMove.startTick = tick;
++      sMove.loadSeconds = sLoadSeconds;
+     }
+     sHeldTick = tick;
+     sLastProgress = Clock::now();
+@@ -1270,8 +1424,42 @@ namespace moho
+     const std::size_t beatsHeld
+   )
+   {
+-    const bool stalled = std::chrono::duration<double>(Clock::now() - sLastProgress).count() > kFastForwardStallSeconds;
+-    return sHeldTick >= sTargetTick || beatsHeld >= kMaxHeldBeats || stalled;
++    // Android client build (include/ReplayHold.h): the held beats are capped by the heap they grow, as by their count.
++    replayhold::Hold hold;
++    hold.heldTick = sHeldTick;
++    hold.targetTick = sTargetTick;
++    hold.beats = beatsHeld;
++    hold.heapGrowth = static_cast<std::int64_t>(HeapInUse()) - static_cast<std::int64_t>(sHoldHeapStart);
++    hold.stalled = std::chrono::duration<double>(Clock::now() - sLastProgress).count() > kFastForwardStallSeconds;
++    const replayhold::Caps caps{kMaxHeldBeats, static_cast<std::int64_t>(std::max(replay_HeldBeatsMaxMB, 0)) << 20};
++    const replayhold::End end = replayhold::HoldEnds(hold, caps);
++    if ((end == replayhold::End::kBeats || end == replayhold::End::kMemory) && !sHoldCapSaid) {
++      sHoldCapSaid = true;
++      if (caps.heapBytes == 0) {
++        gpg::Logf(
++          "Replay timeline: the move holds the new sim's first beat alone (replay_HeldBeatsMaxMB 0): the rest are "
++          "applied as they come, and the way to tick %d plays in view",
++          sTargetTick
++        );
++      } else {
++        char cap[64];
++        if (end == replayhold::End::kBeats) {
++          std::snprintf(cap, sizeof(cap), "their count's cap of %d", static_cast<int>(kMaxHeldBeats));
++        } else {
++          std::snprintf(cap, sizeof(cap), "their heap's cap of %d MB (replay_HeldBeatsMaxMB)", replay_HeldBeatsMaxMB);
++        }
++        gpg::Logf(
++          "Replay timeline: the held beats reached %s by tick %d, %d beats with the engine's heap %.0f MB larger: they "
++          "are applied a slice a frame, and the way on to tick %d plays in view",
++          cap,
++          sHeldTick,
++          static_cast<int>(beatsHeld),
++          static_cast<double>(hold.heapGrowth) / (1024.0 * 1024.0),
++          sTargetTick
++        );
++      }
++    }
++    return end != replayhold::End::kHolding;
+   }
+ 
+   void REPLAY_SimRestarted(
+@@ -1290,6 +1478,7 @@ namespace moho
+       StartFastForward(session, tick);
+     } else {
+       LogSeekArrival(session.mGameTick);
++      EndMove(EReplayMoveStep::Arrived, session.mGameTick);
+       gReplayFastForward.store(false);
+     }
+   }

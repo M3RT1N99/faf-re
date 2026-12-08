@@ -1,0 +1,12 @@
+diff --git a/src/gpg/gal/backends/vulkan/ResourcesVulkan.h b/src/gpg/gal/backends/vulkan/ResourcesVulkan.h
+index 0596ef909..cd8dc7bb9 100644
+--- a/src/gpg/gal/backends/vulkan/ResourcesVulkan.h
++++ b/src/gpg/gal/backends/vulkan/ResourcesVulkan.h
+@@ -120,6 +120,7 @@ namespace gpg::gal
+   private:
+     RenderTargetContext mContext;
+     std::vector<Buffer> mBuffers;
++    Buffer mNoImage; // Android client build: Current() of a head without an acquired image
+     DXGI_FORMAT mDxgiFormat = DXGI_FORMAT_UNKNOWN;
+     int mSwapChainIndex = -1;
+   };
