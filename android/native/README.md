@@ -57,6 +57,11 @@ The client's objects are compiled with the simulation's settings (`faf_sim_setti
 directory-wide definitions (`FAF_RETAIL_LAYOUT`, which decides the legacy containers' layout), as they
 link with the engine's own objects.
 
+Every file, DXC's and FFmpeg's too, is compiled with `-ffile-prefix-map=<repository>/=`: debug information and
+`__FILE__` name the files from the repository's root, so the binaries the app ships, and their crash reports, carry
+no folder of the machine that built them. For the same reason the sim-math tests leave out their default paths to
+`golden.txt` and the known list, which a device never has; the app names both (`MathCheck.java`).
+
 `libfafgame.so` exports what Java and SDL's activity look up in it (`exports.map`): `JNI_OnLoad`, which
 registers SDL's native methods, SDL's `Java_*` methods, the engine's `SDL_main` and the app's
 `FafGameMain`. The rest stays local.

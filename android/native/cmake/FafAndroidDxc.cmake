@@ -174,9 +174,10 @@ ExternalProject_Add(faf_dxc
     ${_faf_dxc_tablegen_args}
     -DCMAKE_BUILD_TYPE=Release
     -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
-    # After the toolchain's -g: line tables, not full debug information.
-    -DCMAKE_C_FLAGS=-gline-tables-only
-    -DCMAKE_CXX_FLAGS=-gline-tables-only
+    # After the toolchain's -g: line tables, not full debug information; the repository's folder left out of them
+    # (FAF_ANDROID_PREFIX_MAP, ../CMakeLists.txt).
+    "-DCMAKE_C_FLAGS=-gline-tables-only ${FAF_ANDROID_PREFIX_MAP}"
+    "-DCMAKE_CXX_FLAGS=-gline-tables-only ${FAF_ANDROID_PREFIX_MAP}"
     -DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,ALL
   BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --target dxcompiler
   INSTALL_COMMAND "${CMAKE_COMMAND}" -E copy_if_different <BINARY_DIR>/lib/libdxcompiler.so "${CMAKE_BINARY_DIR}/bin/libdxcompiler.so"

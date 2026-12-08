@@ -54,7 +54,22 @@ endif()
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# Where this machine keeps the repository stays out of what the build makes: debug information and __FILE__ name the
+# repository's files from its root, so the binaries the app ships, and their crash reports, carry no user's folder.
+# DXC's build takes it as well (cmake/FafAndroidDxc.cmake).
+set(FAF_ANDROID_PREFIX_MAP "-ffile-prefix-map=${FAF_REPO}/=")
+add_compile_options("${FAF_ANDROID_PREFIX_MAP}")
+
 add_subdirectory("${FAF_REPO}" engine)
+
+# The sim-math tests' default golden and known files (cmake/FafPosix.cmake) are paths on this machine, which a device
+# never has and which the app's copy of the program would carry: the app names both files (MathCheck.java), as a run
+# on the emulator does.
+get_target_property(_faf_sim_math_definitions faf_sim_math_tests COMPILE_DEFINITIONS)
+if(_faf_sim_math_definitions)
+  list(FILTER _faf_sim_math_definitions EXCLUDE REGEX "^FAF_SIM_MATH_(GOLDEN|KNOWN)=")
+  set_property(TARGET faf_sim_math_tests PROPERTY COMPILE_DEFINITIONS "${_faf_sim_math_definitions}")
+endif()
 
 # The engine's language settings (cmake/FafPosix.cmake sets them for its own directory), read from
 # its simulation target so they follow it.
