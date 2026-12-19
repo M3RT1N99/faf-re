@@ -440,9 +440,13 @@ have its version code: either installs over the other, and over 0.16.0, and keep
   `engine` has them, the test cards with their icon, and contract 1's start, which takes lobby games too and fetches
   what the phone lacks.
 
-**Who may.** Apps of one signer, whose certificate's SHA-256 is on the allowlist, in one place (`Callers.ALLOWED`): this
-PC's debug key, which also signs this app's test builds; FAF's client release certificate comes there from FAF's client
-project, once that signs Android releases. Android 9 and later answer with
+**Who may.** The full protocol is for the test signer in `Callers.ALLOWED`. The Android release of
+`com.faforever.rustclient` (v1.1.0 signer SHA-256
+`01d2419f0b25b57c53dfaf214148f2574245690bf37a60774b7ac109b0c9d5a0`) has a separate grant for replays and game logs.
+It can query `game_running` and `game_versions` at `content://io.github.m3rt1n99.fafre.status/game_data`,
+request a one-use `play_token` and start PLAY for a result with its granted FileProvider replay or a loopback
+`/replay`. Optional MAP and GAME_VERSION are supported. The client may request the scrubbed ZIP via `game_logs` (see The logs below). Imports, lobby switches and rejoin remain private
+to the full protocol. Android 9 and later answer with
 `PackageManager.hasSigningCertificate(package, sha256, CERT_INPUT_SHA256)`, which also knows a rotated key's past and
 gives an app of more than one signer none of theirs (a key's rotation is a single signer's); earlier ones with
 `GET_SIGNATURES`, by the same rule. A permission with `knownSigner` would say the same from Android 12 on only. The

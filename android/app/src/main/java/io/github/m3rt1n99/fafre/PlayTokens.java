@@ -22,6 +22,9 @@ final class PlayTokens {
     /** The app's main process's, where its provider gives them out and its trampoline spends them. */
     static final PlayTokens APP = new PlayTokens(new SecureRandom());
 
+    // A replay token must never authorize the full launcher protocol, even with a forwarded result.
+    static final PlayTokens REPLAYS = new PlayTokens(new SecureRandom());
+
     private final Random mRandom;
     /** Each token given out and not spent, with the time of its call, oldest first. */
     private final Map<String, Long> mIssued = new LinkedHashMap<>();
