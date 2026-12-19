@@ -56,17 +56,23 @@ public final class LaunchGameActivity extends Activity {
     /** The game's start for this one, which the checks let through. */
     private Intent game() throws GameStart.Failure {
         // The app the result goes to, set only for a start that waits for one, which is also the only way to the game's.
-        if (!Callers.allowed(this, getCallingPackage())) {
+        String caller = getCallingPackage();
+        boolean replayOnly = !Callers.allowed(this, caller);
+        if (replayOnly && !Callers.replayClient(this, caller)) {
             throw GameStart.Failure.caller();
         }
         Intent intent = getIntent();
         Map<String, Object> extras = extras(intent);
         // The app that started PLAY, which need not be that one: an app the client started for a result can forward PLAY
         // with its own extras (FLAG_ACTIVITY_FORWARD_RESULT). Only an allowed app gets a token, from the status provider.
-        if (!PlayTokens.APP.spend(extras.get(Launch.EXTRA_TOKEN), SystemClock.elapsedRealtime())) {
+        PlayTokens tokens = replayOnly ? PlayTokens.REPLAYS : PlayTokens.APP;
+        if (!tokens.spend(extras.get(Launch.EXTRA_TOKEN), SystemClock.elapsedRealtime())) {
             throw GameStart.Failure.token();
         }
         Uri replay = intent.getData();
+        if (replayOnly && !Launch.replayOnly(extras, replay != null ? replay.getAuthority() : null)) {
+            throw GameStart.Failure.arguments("the release client may only start a replay");
+        }
         Launch launch = Launch.check(extras, replay != null, replay != null ? replay.getScheme() : null,
             replay != null ? replay.getAuthority() : null, (intent.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0,
             new File(getNoBackupFilesDir(), Launch.REJOIN_KEY));

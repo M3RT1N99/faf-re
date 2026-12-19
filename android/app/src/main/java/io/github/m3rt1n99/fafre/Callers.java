@@ -24,10 +24,14 @@ import java.util.Locale;
 final class Callers {
     /**
      * The SHA-256 of each certificate whose apps are allowed, in lower-case hex: this PC's debug key, which also signs this
-     * app itself. The FAF client's release certificate comes here once it has one.
+     * app itself. The release client has separate, narrower access below.
      */
     static final List<String> ALLOWED = Collections.unmodifiableList(Arrays.asList(
         "d6fc846e55052b8ac69985e5b0692a7a5756f9410533f2d0f3dbf6bfc7d3fe4a"));
+
+    static final String CLIENT = "com.faforever.rustclient";
+    // apksigner verify --print-certs on FAForever.Client_1.1.0_android_arm64.apk.
+    static final String RELEASE = "01d2419f0b25b57c53dfaf214148f2574245690bf37a60774b7ac109b0c9d5a0";
 
     /** What the package manager says of a package's signing certificates. */
     interface Signatures {
@@ -50,11 +54,19 @@ final class Callers {
      * Android 9's hasSigningCertificate allows a package of more than one signer none of theirs. Before it the same rule.
      */
     static boolean allowed(String packageName, int sdk, Signatures signatures) {
+        return signed(packageName, sdk, signatures, ALLOWED);
+    }
+
+    static boolean replayClient(String name, int sdk, Signatures signatures) {
+        return CLIENT.equals(name) && signed(name, sdk, signatures, Collections.singletonList(RELEASE));
+    }
+
+    private static boolean signed(String packageName, int sdk, Signatures signatures, List<String> keys) {
         if (packageName == null) {
             return false;
         }
         if (sdk >= 28) {
-            for (String digest : ALLOWED) {
+            for (String digest : keys) {
                 if (signatures.hasSigningCertificate(packageName, bytes(digest))) {
                     return true;
                 }
@@ -62,13 +74,21 @@ final class Callers {
             return false;
         }
         byte[][] certificates = signatures.signatures(packageName);
-        return certificates != null && certificates.length == 1 && ALLOWED.contains(hex(sha256(certificates[0])));
+        return certificates != null && certificates.length == 1 && keys.contains(hex(sha256(certificates[0])));
     }
 
     /** The package manager's answers for {@code packageName}, which an app that started us for a result or asks our provider is visible to. */
     static boolean allowed(Context context, String packageName) {
+        return allowed(packageName, Build.VERSION.SDK_INT, signatures(context));
+    }
+
+    static boolean replayClient(Context context, String name) {
+        return replayClient(name, Build.VERSION.SDK_INT, signatures(context));
+    }
+
+    private static Signatures signatures(Context context) {
         PackageManager manager = context.getPackageManager();
-        return allowed(packageName, Build.VERSION.SDK_INT, new Signatures() {
+        return new Signatures() {
             @Override
             @TargetApi(28)
             public boolean hasSigningCertificate(String name, byte[] sha256) {
@@ -93,7 +113,7 @@ final class Callers {
                 }
                 return certificates.toArray(new byte[0][]);
             }
-        });
+        };
     }
 
     static byte[] sha256(byte[] data) {

@@ -202,6 +202,21 @@ final class Launch {
         return new Launch(version, arguments, map, mods, modFiles, replay);
     }
 
+    /** Narrow the release client before check validates switch values, file grants, map and version. */
+    static boolean replayOnly(Map<String, ?> extras, String authority) {
+        for (String key : extras.keySet()) {
+            if (key != null && !EXTRA_TOKEN.equals(key) && !EXTRA_MAP.equals(key) && !GameStart.EXTRA_GAME_VERSION.equals(key)
+                && !GameStart.EXTRA_LAUNCHER_ARGUMENTS.equals(key) && key.startsWith(EXTRA_PREFIX)) {
+                return false;
+            }
+        }
+        Object words = extras.get(GameStart.EXTRA_LAUNCHER_ARGUMENTS);
+        if (authority != null) {
+            return (Callers.CLIENT + ".fileprovider").equals(authority) && words == null;
+        }
+        return words instanceof String[] && ((String[]) words).length == 2 && "/replay".equals(((String[]) words)[0]);
+    }
+
     /** GAME_VERSION: the version the start asks for, or null without one (GameStart.version checks it further). */
     static Integer version(Object extra) throws GameStart.Failure {
         if (extra != null && !(extra instanceof Integer)) {

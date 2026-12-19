@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.Parcelable;
 import android.os.SystemClock;
@@ -65,7 +66,19 @@ public final class StatusProvider extends ContentProvider {
         }
         Context context = getContext();
         MatrixCursor cursor = new MatrixCursor(columns.toArray(new String[0]));
-        if (!Callers.allowed(context, getCallingPackage())) {
+        String caller = getCallingPackage();
+        if (!Callers.allowed(context, caller)) {
+            if (Status.GAME_DATA.equals(table) && Callers.replayClient(context, caller)) {
+                long identity = Binder.clearCallingIdentity();
+                try {
+                    Object[] data = gameData(context);
+                    MatrixCursor replay = new MatrixCursor(new String[] {"game_running", "game_versions"});
+                    replay.addRow(new Object[] {data[columns.indexOf("game_running")], data[columns.indexOf("game_versions")]});
+                    return replay;
+                } finally {
+                    Binder.restoreCallingIdentity(identity);
+                }
+            }
             return cursor;
         }
         Object[] row = Status.GAME_DATA.equals(table) ? gameData(context) : Status.lastGame(GameReport.current(context));
@@ -87,6 +100,22 @@ public final class StatusProvider extends ContentProvider {
         Context context = getContext();
         String caller = getCallingPackage();
         if (!Callers.allowed(context, caller)) {
+            if (!Callers.replayClient(context, caller)) {
+                return null;
+            }
+            if (GAME_LOGS.equals(method)) {
+                long identity = Binder.clearCallingIdentity();
+                try {
+                    return gameLogs(context, caller);
+                } finally {
+                    Binder.restoreCallingIdentity(identity);
+                }
+            }
+            if (PLAY_TOKEN.equals(method)) {
+                Bundle answer = new Bundle();
+                answer.putString(TOKEN, PlayTokens.REPLAYS.issue(SystemClock.elapsedRealtime()));
+                return answer;
+            }
             return null;
         }
         switch (method) {
@@ -105,7 +134,7 @@ public final class StatusProvider extends ContentProvider {
         }
     }
 
-    private static Bundle gameLogs(Context context, String caller) {
+    private static synchronized Bundle gameLogs(Context context, String caller) {
         Bundle answer = new Bundle();
         try {
             Uri zip = ResultsProvider.gameLogs(GameLogs.write(context));
